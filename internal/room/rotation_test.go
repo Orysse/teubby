@@ -29,7 +29,7 @@ func TestRotationReference(t *testing.T) {
 
 func TestRotationNewcomerEndOfRound(t *testing.T) {
 	// CUJ 1: Bob was just served and is last; Alice joins before him.
-	list := Insert([]string{"Chloe", "Bob"}, "Alice")
+	list := Insert([]string{"Chloe", "Bob"}, "Alice", "Bob")
 	if want := []string{"Chloe", "Alice", "Bob"}; !reflect.DeepEqual(list, want) {
 		t.Fatalf("got %v", list)
 	}
@@ -70,7 +70,7 @@ func TestRotationSingleAndEmpty(t *testing.T) {
 	if _, l, ok := Next(nil, lens(nil)); ok || l != nil {
 		t.Fatal("empty list must give nothing")
 	}
-	if got := Insert(nil, "A"); !reflect.DeepEqual(got, []string{"A"}) {
+	if got := Insert(nil, "A", ""); !reflect.DeepEqual(got, []string{"A"}) {
 		t.Fatalf("got %v", got)
 	}
 }
@@ -80,5 +80,17 @@ func TestNextDoesNotMutate(t *testing.T) {
 	Next(list, lens(map[string]int{"A": 1, "B": 1}))
 	if !reflect.DeepEqual(list, []string{"A", "B"}) {
 		t.Fatalf("mutated: %v", list)
+	}
+}
+
+func TestRotationInsertWaitingMember(t *testing.T) {
+	// Lucas is waiting (not served this round); Abel's track is playing and Abel
+	// re-joins: Abel goes after Lucas, not before.
+	if got := Insert([]string{"Lucas"}, "Abel", "Abel"); !reflect.DeepEqual(got, []string{"Lucas", "Abel"}) {
+		t.Fatalf("got %v", got)
+	}
+	// Someone else's track is playing and its owner is not last: append.
+	if got := Insert([]string{"Lucas"}, "Abel", "Chloe"); !reflect.DeepEqual(got, []string{"Lucas", "Abel"}) {
+		t.Fatalf("got %v", got)
 	}
 }

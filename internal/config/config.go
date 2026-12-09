@@ -13,30 +13,31 @@ import (
 )
 
 type Config struct {
-	PublicOrigin     string // normalized, e.g. "https://teubby.example.com"
-	PublicHost       string // host[:port] of PublicOrigin
-	ListenAddr       string
-	TrustedProxies   []netip.Prefix
-	OIDCIssuer       string
-	OIDCClientID     string
-	OIDCClientSecret string
-	AdminSubs        map[string]bool
-	AdminEmails      map[string]bool
-	AdminGroup       string // OIDC group whose members are admins; checked at login
-	DBPath           string
-	YtDlpPath        string
-	PresenceGrace    time.Duration
-	VoteRatio        float64
-	VoteMin          int
-	StartTimeout     time.Duration
-	StallTimeout     time.Duration
-	FailureBreaker   int
-	PlayerReload     time.Duration
-	LongTrackWarn    time.Duration
-	MaxQueue         int
-	MaxFolders       int // per user
-	MaxFolderItems   int // per folder
-	PlaysRetention   time.Duration
+	PublicOrigin      string // normalized, e.g. "https://teubby.example.com"
+	PublicHost        string // host[:port] of PublicOrigin
+	ListenAddr        string
+	TrustedProxies    []netip.Prefix
+	OIDCIssuer        string
+	OIDCClientID      string
+	OIDCClientSecret  string
+	AdminSubs         map[string]bool
+	AdminEmails       map[string]bool
+	AdminGroup        string // OIDC group whose members are admins; checked at login
+	DBPath            string
+	YtDlpPath         string
+	PresenceGrace     time.Duration
+	StartTimeout      time.Duration
+	StallTimeout      time.Duration
+	FailureBreaker    int
+	PlayerReload      time.Duration
+	LongTrackWarn     time.Duration
+	MaxQueue          int
+	MaxFolders        int // per user
+	MaxFolderItems    int // per folder
+	PlaysRetention    time.Duration
+	NavidromeURL      string // normalized, no trailing slash; empty: the nd source is disabled
+	NavidromeUser     string
+	NavidromePassword string
 }
 
 // Load reads the full server configuration. Any invalid value is an error.
@@ -102,11 +103,6 @@ func Load() (Config, error) {
 	c.DBPath = get("TEUBBY_DB_PATH", "", true)
 	c.YtDlpPath = get("TEUBBY_YTDLP_PATH", "", true)
 	c.PresenceGrace = dur("TEUBBY_PRESENCE_GRACE", "150s")
-	c.VoteRatio, err = strconv.ParseFloat(get("TEUBBY_VOTE_RATIO", "0.5", false), 64)
-	if err != nil || !(c.VoteRatio > 0 && c.VoteRatio <= 1) {
-		errs = append(errs, errors.New("TEUBBY_VOTE_RATIO: must be in ]0, 1]"))
-	}
-	c.VoteMin = posInt("TEUBBY_VOTE_MIN", "2")
 	c.StartTimeout = dur("TEUBBY_START_TIMEOUT", "45s")
 	c.StallTimeout = dur("TEUBBY_STALL_TIMEOUT", "30s")
 	c.FailureBreaker = posInt("TEUBBY_FAILURE_BREAKER", "3")
@@ -116,6 +112,10 @@ func Load() (Config, error) {
 	c.MaxFolders = posInt("TEUBBY_MAX_FOLDERS", "20")
 	c.MaxFolderItems = posInt("TEUBBY_MAX_FOLDER_ITEMS", "200")
 	c.PlaysRetention = dur("TEUBBY_PLAYS_RETENTION", "2160h")
+	c.NavidromeURL, c.NavidromeUser, c.NavidromePassword, err = loadNavidrome()
+	if err != nil {
+		errs = append(errs, err)
+	}
 	return c, errors.Join(errs...)
 }
 
@@ -171,4 +171,27 @@ func ParseAdmins(s string) (subs, emails map[string]bool, err error) {
 		}
 	}
 	return subs, emails, nil
+}
+
+// loadNavidrome reads the optional Navidrome source: all three variables or none.
+func loadNavidrome() (base, user, password string, err error) {
+	base, user, file := os.Getenv("TEUBBY_NAVIDROME_URL"), os.Getenv("TEUBBY_NAVIDROME_USER"), os.Getenv("TEUBBY_NAVIDROME_PASSWORD_FILE")
+	if base == "" && user == "" && file == "" {
+		return "", "", "", nil
+	}
+	if base == "" || user == "" || file == "" {
+		return "", "", "", errors.New("TEUBBY_NAVIDROME_URL, TEUBBY_NAVIDROME_USER and TEUBBY_NAVIDROME_PASSWORD_FILE go together")
+	}
+	u, err := url.Parse(base)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", "", "", errors.New("TEUBBY_NAVIDROME_URL: must be http(s)://host[:port][/path]")
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return "", "", "", fmt.Errorf("TEUBBY_NAVIDROME_PASSWORD_FILE: %w", err)
+	}
+	if password = strings.TrimSpace(string(b)); password == "" {
+		return "", "", "", errors.New("TEUBBY_NAVIDROME_PASSWORD_FILE: empty")
+	}
+	return strings.TrimSuffix(u.String(), "/"), user, password, nil
 }

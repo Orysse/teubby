@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -280,5 +281,45 @@ func TestFoldersCRUDAndLimits(t *testing.T) {
 	s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM folder_items`).Scan(&n)
 	if n != 0 {
 		t.Fatalf("%d orphan items", n)
+	}
+}
+
+// Migration 4 rebuilds tracks, which queue_items, folder_items and plays reference.
+func TestMigrate4KeepsReferences(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.db")
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms, _ := migrations()
+	for _, m := range append(ms[:3:3], `PRAGMA user_version = 3;
+		INSERT INTO users VALUES ('a', 'A', NULL, 0, 1, 1, 0);
+		INSERT INTO tracks VALUES ('yt:1', 'yt', '1', 'u', 'T', NULL, 60, NULL, 1);
+		INSERT INTO queue_items VALUES (1, 'a', 'yt:1', 1, 1);
+		INSERT INTO folders VALUES (1, 'a', 'F', 1, 1);
+		INSERT INTO folder_items VALUES (1, 1, 'yt:1', 1, 1);
+		INSERT INTO plays VALUES ('p', 'yt:1', 'a', 1, NULL, NULL);`) {
+		if _, err := db.Exec(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if q, err := s.QueueOf(ctx, "a"); err != nil || len(q) != 1 || q[0].Track.Title != "T" {
+		t.Fatalf("queue %+v %v", q, err)
+	}
+	if rows, err := s.db.Query("PRAGMA foreign_key_check"); err != nil || rows.Next() {
+		t.Fatalf("foreign key violations after migration (%v)", err)
+	}
+	nd := Track{Key: "nd:x", Source: "nd", SourceID: "x", CanonicalURL: "u", Title: "N", DurationS: 1, CoverID: "mf-x"}
+	if err := s.UpsertTrack(ctx, nd); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Track(ctx, "nd:x"); err != nil || got != nd {
+		t.Fatalf("%+v %v", got, err)
 	}
 }

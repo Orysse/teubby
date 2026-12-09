@@ -35,7 +35,7 @@ func TestDefaults(t *testing.T) {
 		t.Errorf("secret = %q", c.OIDCClientSecret)
 	}
 	if c.ListenAddr != "127.0.0.1:8080" || len(c.TrustedProxies) != 2 || c.PresenceGrace != 150*time.Second ||
-		c.VoteRatio != 0.5 || c.VoteMin != 2 || c.StartTimeout != 45*time.Second || c.StallTimeout != 30*time.Second ||
+		c.NavidromeURL != "" || c.StartTimeout != 45*time.Second || c.StallTimeout != 30*time.Second ||
 		c.FailureBreaker != 3 || c.PlayerReload != 4*time.Hour || c.LongTrackWarn != 600*time.Second ||
 		c.MaxQueue != 30 || c.PlaysRetention != 2160*time.Hour {
 		t.Errorf("bad defaults: %+v", c)
@@ -71,7 +71,6 @@ func TestOrigin(t *testing.T) {
 
 func TestInvalidValues(t *testing.T) {
 	for name, val := range map[string]string{
-		"TEUBBY_VOTE_RATIO":              "1.5",
 		"TEUBBY_TRUSTED_PROXIES":         "10.0.0.0/33",
 		"TEUBBY_PRESENCE_GRACE":          "-1s",
 		"TEUBBY_OIDC_CLIENT_SECRET_FILE": "/nonexistent/secret",
@@ -85,11 +84,6 @@ func TestInvalidValues(t *testing.T) {
 			}
 		})
 	}
-	setRequired(t)
-	t.Setenv("TEUBBY_VOTE_RATIO", "0")
-	if _, err := Load(); err == nil {
-		t.Fatal("ratio 0 accepted")
-	}
 }
 
 func TestAdmins(t *testing.T) {
@@ -101,5 +95,26 @@ func TestAdmins(t *testing.T) {
 		if _, _, err := ParseAdmins(bad); err == nil {
 			t.Errorf("ParseAdmins(%q) accepted", bad)
 		}
+	}
+}
+
+func TestNavidrome(t *testing.T) {
+	setRequired(t)
+	pw := filepath.Join(t.TempDir(), "nd")
+	os.WriteFile(pw, []byte("pa ss\n"), 0o600)
+	t.Setenv("TEUBBY_NAVIDROME_URL", "http://navidrome.music.svc:4533/")
+	t.Setenv("TEUBBY_NAVIDROME_USER", "teubby")
+	t.Setenv("TEUBBY_NAVIDROME_PASSWORD_FILE", pw)
+	c, err := Load()
+	if err != nil || c.NavidromeURL != "http://navidrome.music.svc:4533" || c.NavidromeUser != "teubby" || c.NavidromePassword != "pa ss" {
+		t.Fatalf("%v %q %q %q", err, c.NavidromeURL, c.NavidromeUser, c.NavidromePassword)
+	}
+	for name, val := range map[string]string{"TEUBBY_NAVIDROME_URL": "ftp://x", "TEUBBY_NAVIDROME_USER": "", "TEUBBY_NAVIDROME_PASSWORD_FILE": "/nonexistent"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, val)
+			if _, err := Load(); err == nil || !strings.Contains(err.Error(), "NAVIDROME") {
+				t.Fatalf("err = %v", err)
+			}
+		})
 	}
 }

@@ -134,3 +134,42 @@ func TestToTrackSanitizes(t *testing.T) {
 		t.Errorf("%+v %v", tr, err)
 	}
 }
+
+func TestSearch(t *testing.T) {
+	r := fakeResolver(t)
+	yt, err := r.Search(context.Background(), "yt", "rick")
+	if err != nil || len(yt) != 2 {
+		t.Fatalf("%+v %v", yt, err)
+	}
+	if g := yt[0]; g.Key != "yt:dQw4w9WgXcQ" || g.Uploader != "Rick Astley" || g.DurationS != 213 || !strings.HasSuffix(g.ThumbnailURL, "sqp=b") ||
+		g.CanonicalURL != "https://www.youtube.com/watch?v=dQw4w9WgXcQ" {
+		t.Errorf("%+v", g)
+	}
+	if yt[1].Key != "yt:liveliveliv" || yt[1].DurationS != 0 {
+		t.Errorf("missing duration: %+v", yt[1])
+	}
+	sc, err := r.Search(context.Background(), "sc", "titre")
+	if err != nil || len(sc) != 2 || sc[0].Key != "sc:1234567890" || sc[0].CanonicalURL != "https://soundcloud.com/artiste/titre" ||
+		sc[0].DurationS != 245 || sc[1].Key != "sc:777" || sc[1].DurationS != 0 {
+		t.Fatalf("%+v %v", sc, err)
+	}
+	if _, err := r.Search(context.Background(), "nd", "x"); err == nil {
+		t.Error("nd accepted by the yt-dlp search")
+	}
+}
+
+func TestSearchQueryIsOneArgument(t *testing.T) {
+	r := fakeResolver(t)
+	if _, err := r.Search(context.Background(), "yt", "--exec rm -rf /"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(r.Home, "args"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Split(strings.TrimSpace(string(b)), "\n")
+	want := []string{"--ignore-config", "--flat-playlist", "--skip-download", "-J", "--", "ytsearch10:--exec rm -rf /"}
+	if strings.Join(args, "|") != strings.Join(want, "|") {
+		t.Fatalf("args = %q", args)
+	}
+}

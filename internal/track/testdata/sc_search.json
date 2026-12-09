@@ -1,0 +1,5 @@
+{"_type": "playlist", "id": "q", "title": "q", "extractor": "soundcloud:search", "entries": [
+ {"_type": "url", "ie_key": "Soundcloud", "id": "1234567890", "url": "https://api.soundcloud.com/tracks/1234567890", "webpage_url": "https://soundcloud.com/artiste/titre", "title": "Titre", "uploader": "Artiste", "duration": 245.3, "thumbnails": [{"url": "https://i1.sndcdn.com/artworks-x-t500x500.jpg"}]},
+ {"_type": "url", "ie_key": "Soundcloud", "id": "42", "url": "https://api.soundcloud.com/tracks/42", "webpage_url": "https://soundcloud.com/someone/sets/album", "title": "A set"},
+ {"_type": "url", "ie_key": "Soundcloud", "id": "777", "url": "https://api.soundcloud.com/tracks/777", "webpage_url": "https://soundcloud.com/someone/no-duration", "title": "No duration", "uploader": "Someone"}
+]}

@@ -2,6 +2,7 @@ package track
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -81,44 +82,53 @@ type ytdlpOutput struct {
 
 // Metadata resolves ref with yt-dlp. ref must come from Parse.
 func (r *Resolver) Metadata(ctx context.Context, ref Ref) (store.Track, error) {
+	var out ytdlpOutput
+	if err := r.run(ctx, &out, []string{"--no-playlist"}, ref.CanonicalURL); err != nil {
+		return store.Track{}, err
+	}
+	return toTrack(ref, out)
+}
+
+// run calls yt-dlp with target as its only positional argument and decodes its JSON into out.
+func (r *Resolver) run(ctx context.Context, out any, opts []string, target string) error {
 	ctx, cancel := context.WithTimeout(ctx, r.Timeout)
 	defer cancel()
 	select {
 	case r.sem <- struct{}{}:
 		defer func() { <-r.sem }()
 	case <-ctx.Done():
-		return store.Track{}, ErrTimeout
+		return ErrTimeout
 	}
 
-	// No shell; "--" stops option parsing so an id like "-exec..." stays an argument.
-	cmd := exec.CommandContext(ctx, r.Path, "--ignore-config", "--no-playlist", "--flat-playlist", "--skip-download", "-J", "--", ref.CanonicalURL)
+	// No shell; "--" stops option parsing so a target like "-exec..." stays an argument.
+	args := append(append([]string{"--ignore-config"}, opts...), "--flat-playlist", "--skip-download", "-J", "--", target)
+	cmd := exec.CommandContext(ctx, r.Path, args...)
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + r.Home}
 	stdout := &capBuf{max: maxStdout, onOverflow: cancel}
 	stderr := &capBuf{max: maxStderr}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	runErr := cmd.Run()
-	log := slog.With("url", ref.CanonicalURL)
+	log := slog.With("url", target)
 	switch {
 	case stdout.over:
 		log.Warn("yt-dlp output too large")
-		return store.Track{}, ErrResolverBroken
+		return ErrResolverBroken
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		log.Warn("yt-dlp timeout")
-		return store.Track{}, ErrTimeout
+		return ErrTimeout
 	case runErr != nil:
 		log.Warn("yt-dlp failed", "err", runErr, "stderr", stderr.String())
 		if isUnavailable(stderr.String()) {
-			return store.Track{}, ErrUnavailable
+			return ErrUnavailable
 		}
-		return store.Track{}, ErrResolverBroken
+		return ErrResolverBroken
 	}
-	var out ytdlpOutput
-	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
+	if err := json.Unmarshal(stdout.Bytes(), out); err != nil {
 		log.Warn("yt-dlp output is not JSON", "err", err)
-		return store.Track{}, ErrResolverBroken
+		return ErrResolverBroken
 	}
-	return toTrack(ref, out)
+	return nil
 }
 
 // shortcut: matches yt-dlp's English error strings, refresh when yt-dlp rewords them.
@@ -180,4 +190,64 @@ func toTrack(ref Ref, out ytdlpOutput) (store.Track, error) {
 	}
 	t.SourceID, t.Key = id, ref.Source+":"+id
 	return t, nil
+}
+
+type searchOutput struct {
+	Entries []struct {
+		ID         json.RawMessage `json:"id"`
+		URL        string          `json:"url"`
+		WebpageURL string          `json:"webpage_url"`
+		Title      string          `json:"title"`
+		Uploader   string          `json:"uploader"`
+		Channel    string          `json:"channel"`
+		Duration   *float64        `json:"duration"`
+		Thumbnails []struct {
+			URL string `json:"url"`
+		} `json:"thumbnails"`
+	} `json:"entries"`
+}
+
+var searchPrefix = map[string]string{"yt": "ytsearch10:", "sc": "scsearch10:"}
+
+// Search returns up to 10 yt or sc results for query. Only entries whose URL
+// passes Parse are kept; the tracks are not validated (embeddable, live,
+// preview): adding one resolves it in full. DurationS is 0 when unknown.
+func (r *Resolver) Search(ctx context.Context, source, query string) ([]store.Track, error) {
+	prefix, ok := searchPrefix[source]
+	if !ok {
+		return nil, ErrInvalidKey
+	}
+	var out searchOutput
+	// The query sits after "--" and inside the prefix: it can never become an option.
+	if err := r.run(ctx, &out, nil, prefix+query); err != nil {
+		return nil, err
+	}
+	res := []store.Track{}
+	for _, e := range out.Entries {
+		ref, err := Parse(e.WebpageURL)
+		if err != nil {
+			if ref, err = Parse(e.URL); err != nil {
+				continue
+			}
+		}
+		id := strings.Trim(string(e.ID), `"`)
+		if ref.Source != source || (source == "yt" && id != ref.ID) || (source == "sc" && !scNumericID.MatchString(id)) {
+			continue
+		}
+		t := store.Track{Key: source + ":" + id, Source: source, SourceID: id, CanonicalURL: ref.CanonicalURL,
+			Title: e.Title, Uploader: cmp.Or(e.Uploader, e.Channel)}
+		if d := e.Duration; d != nil && *d > 0 && *d < 1e7 {
+			t.DurationS = int(math.Round(*d))
+		}
+		for _, th := range e.Thumbnails {
+			if strings.HasPrefix(th.URL, "https://") {
+				t.ThumbnailURL = th.URL // yt-dlp lists them smallest first
+			}
+		}
+		if t.Title == "" {
+			t.Title = t.CanonicalURL
+		}
+		res = append(res, t)
+	}
+	return res, nil
 }

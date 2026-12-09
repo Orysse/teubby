@@ -38,6 +38,8 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("POST /auth/logout", d.Sessions.Logout)
 	mux.HandleFunc("GET /ws/client", d.Hub.ServeClient)
 	mux.HandleFunc("GET /ws/player", d.Hub.ServePlayer)
+	mux.Handle("GET /api/nd/stream/{id}", d.Sessions.RequirePlayer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { ndStream(w, r, d) })))
+	mux.HandleFunc("GET /api/nd/cover/{id}", func(w http.ResponseWriter, r *http.Request) { ndCover(w, r, d) })
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { healthz(w, r, d) })
 	return headers(mux)
 }

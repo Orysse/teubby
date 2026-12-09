@@ -1,0 +1,6 @@
+{"_type": "playlist", "id": "q", "title": "q", "extractor": "youtube:search", "entries": [
+ {"_type": "url", "ie_key": "Youtube", "id": "dQw4w9WgXcQ", "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "title": "Never Gonna Give You Up", "channel": "Rick Astley", "uploader": null, "duration": 213.0, "thumbnails": [{"url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg?sqp=a", "height": 94}, {"url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg?sqp=b", "height": 188}]},
+ {"_type": "url", "ie_key": "Youtube", "id": "liveliveliv", "url": "https://www.youtube.com/watch?v=liveliveliv", "title": "Live now", "channel": "Somebody", "duration": null},
+ {"_type": "url", "ie_key": "YoutubeTab", "id": "UCuAXFkgsw1L7xaCfnd5JJOw", "url": "https://www.youtube.com/channel/UCuAXFkgsw1L7xaCfnd5JJOw", "title": "A channel"},
+ {"_type": "url", "ie_key": "Youtube", "id": "../../etc", "url": "https://evil.example/watch?v=dQw4w9WgXcQ", "title": "Off-site"}
+]}

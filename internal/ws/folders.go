@@ -63,15 +63,12 @@ func (h *Hub) handleFolder(ctx context.Context, c *conn, m *FolderCmd) {
 			fail(ErrBadMessage)
 			return
 		}
-		if m.URL != "" {
-			h.exclusive(c, m.RequestID, func() {
-				if err := h.addToFolder(ctx, sub, m, ""); err != nil {
-					fail(err)
-				}
-			})
-			return
-		}
-		err = h.addToFolder(ctx, sub, m, m.Track)
+		h.exclusive(c, m.RequestID, h.adding, func() { // a key may need resolving too
+			if err := h.addToFolder(ctx, sub, m); err != nil {
+				fail(err)
+			}
+		})
+		return
 	case "folder.to_queue":
 		h.folderToQueue(ctx, c, m)
 		return
@@ -83,23 +80,16 @@ func (h *Hub) handleFolder(ctx context.Context, c *conn, m *FolderCmd) {
 	h.sendFolders(ctx, sub, nil)
 }
 
-// addToFolder saves the track `key`, or the one resolved from m.URL when key is empty, then pushes the folders.
-func (h *Hub) addToFolder(ctx context.Context, sub string, m *FolderCmd, key string) error {
-	if key != "" {
-		if _, err := h.Store.Track(ctx, key); err != nil {
-			return err
-		}
-	} else {
-		t, err := h.resolve(ctx, m.URL)
-		if err != nil {
-			return err
-		}
-		if err := h.Store.UpsertTrack(ctx, t); err != nil {
-			return err
-		}
-		key = t.Key
+// addToFolder saves the track of m.URL or m.Track, then pushes the folders.
+func (h *Hub) addToFolder(ctx context.Context, sub string, m *FolderCmd) error {
+	t, err := h.trackFor(ctx, m.URL, m.Track)
+	if err != nil {
+		return err
 	}
-	if err := h.Store.AddFolderItem(ctx, sub, m.FolderID, key, h.Cfg.MaxFolderItems, h.Now().Unix()); err != nil {
+	if err := h.Store.UpsertTrack(ctx, t); err != nil {
+		return err
+	}
+	if err := h.Store.AddFolderItem(ctx, sub, m.FolderID, t.Key, h.Cfg.MaxFolderItems, h.Now().Unix()); err != nil {
 		return err
 	}
 	h.sendFolders(ctx, sub, nil)

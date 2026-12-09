@@ -35,6 +35,7 @@ const (
 
 type Resolver interface {
 	Metadata(ctx context.Context, ref track.Ref) (store.Track, error)
+	Search(ctx context.Context, source, query string) ([]store.Track, error)
 }
 
 // Hub owns the WebSocket connections. Room must be set before serving.
@@ -43,18 +44,21 @@ type Hub struct {
 	Store    *store.Store
 	Sessions *auth.Sessions
 	Resolver Resolver
+	ND       *track.Navidrome // nil: the nd source is disabled
 	Room     *room.Room
 	Now      func() time.Time
 
-	mu      sync.Mutex
-	clients map[*conn]bool
-	player  *conn
-	adding  map[string]bool // subs with a queue.add in flight
-	last    room.Snapshot
+	mu        sync.Mutex
+	clients   map[*conn]bool
+	player    *conn
+	adding    map[string]bool // subs with a queue.add or folder.add in flight
+	searching map[string]bool // subs with a search in flight
+	last      room.Snapshot
+	recent    recentCache
 }
 
 func NewHub(cfg config.Config, st *store.Store, sess *auth.Sessions, res Resolver) *Hub {
-	return &Hub{Cfg: cfg, Store: st, Sessions: sess, Resolver: res, Now: time.Now, clients: map[*conn]bool{}, adding: map[string]bool{}}
+	return &Hub{Cfg: cfg, Store: st, Sessions: sess, Resolver: res, Now: time.Now, clients: map[*conn]bool{}, adding: map[string]bool{}, searching: map[string]bool{}}
 }
 
 type conn struct {
@@ -251,7 +255,14 @@ func (h *Hub) handleClient(ctx context.Context, c *conn, msg any) {
 	var reqID string
 	switch m := msg.(type) {
 	case *QueueAdd:
-		h.exclusive(c, m.RequestID, func() { h.add(ctx, c, m) })
+		if (m.URL == "") == (m.Track == "") {
+			h.sendError(c, m.RequestID, ErrBadMessage)
+			return
+		}
+		h.exclusive(c, m.RequestID, h.adding, func() { h.add(ctx, c, m) })
+		return
+	case *Search:
+		h.search(ctx, c, m)
 		return
 	case *FolderCmd:
 		h.handleFolder(ctx, c, m)
@@ -286,21 +297,22 @@ func (h *Hub) handleClient(ctx context.Context, c *conn, msg any) {
 	}
 }
 
-// exclusive runs fn in the background unless this user already has an add
-// (queue.add or folder.add by url) in flight: at most one yt-dlp call per user.
-// It runs outside the read loop so pongs and other commands keep flowing.
-func (h *Hub) exclusive(c *conn, reqID string, fn func()) {
+// exclusive runs fn in the background unless this user already has a command of
+// the same kind in flight (inFlight: h.adding or h.searching): at most one
+// upstream call per user and kind. It runs outside the read loop so pongs and
+// other commands keep flowing. inFlight is guarded by h.mu.
+func (h *Hub) exclusive(c *conn, reqID string, inFlight map[string]bool, fn func()) {
 	sub := c.user.Sub
 	h.mu.Lock()
-	busy := h.adding[sub]
-	h.adding[sub] = true
+	busy := inFlight[sub]
+	inFlight[sub] = true
 	h.mu.Unlock()
 	if busy {
 		h.sendError(c, reqID, room.ErrBusy)
 		return
 	}
 	go func() {
-		defer func() { h.mu.Lock(); delete(h.adding, sub); h.mu.Unlock() }()
+		defer func() { h.mu.Lock(); delete(inFlight, sub); h.mu.Unlock() }()
 		fn()
 	}()
 }
@@ -323,7 +335,7 @@ func (h *Hub) resolve(ctx context.Context, rawURL string) (store.Track, error) {
 }
 
 func (h *Hub) add(ctx context.Context, c *conn, m *QueueAdd) {
-	t, err := h.resolve(ctx, m.URL)
+	t, err := h.trackFor(ctx, m.URL, m.Track)
 	if err != nil {
 		h.sendError(c, m.RequestID, err)
 		return
@@ -408,6 +420,8 @@ var errorCodes = []struct {
 	{room.ErrForbidden, "forbidden", "action non autorisée"},
 	{room.ErrVoteNotAllowed, "vote_not_allowed", "vote impossible"},
 	{room.ErrBusy, "busy", "occupé, réessaie dans un instant"},
+	{track.ErrSourceDisabled, "source_disabled", "source non configurée"},
+	{track.ErrInvalidKey, "bad_request", "message invalide"},
 	{store.ErrNotFound, "not_found", "introuvable"},
 	{store.ErrFolderLimit, "folder_limit", "trop de dossiers"},
 	{store.ErrFolderFull, "folder_full", "ce dossier est plein"},

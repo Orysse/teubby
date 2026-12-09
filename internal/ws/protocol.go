@@ -114,6 +114,18 @@ type FoldersMsg struct {
 	Folders []FolderView `json:"folders"`
 }
 
+type SearchResult struct {
+	Key   string    `json:"key"`
+	Track TrackView `json:"track"`
+}
+
+type SearchResults struct {
+	Header
+	RequestID string         `json:"request_id"`
+	Source    string         `json:"source"`
+	Results   []SearchResult `json:"results"`
+}
+
 type ErrorMsg struct {
 	Header
 	RequestID string `json:"request_id"`
@@ -126,7 +138,15 @@ type ErrorMsg struct {
 type QueueAdd struct {
 	Header
 	RequestID string `json:"request_id"`
-	URL       string `json:"url"`
+	URL       string `json:"url,omitempty"`
+	Track     string `json:"track,omitempty"` // "<source>:<source_id>"; exactly one of URL and Track
+}
+
+type Search struct {
+	Header
+	RequestID string `json:"request_id"`
+	Source    string `json:"source"` // yt, sc or nd
+	Query     string `json:"query"`
 }
 
 type QueueRemove struct {
@@ -204,7 +224,7 @@ type Progress struct {
 type Failed struct {
 	Header
 	PlayID string          `json:"play_id"`
-	Code   json.RawMessage `json:"code"` // YouTube number or "sc_error"
+	Code   json.RawMessage `json:"code"` // YouTube number, "sc_error" or "nd_error"
 }
 
 var clientTypes = map[string]func() any{
@@ -223,6 +243,7 @@ var clientTypes = map[string]func() any{
 	"folder.add":        func() any { return &FolderCmd{} },
 	"folder.remove":     func() any { return &FolderCmd{} },
 	"folder.to_queue":   func() any { return &FolderCmd{} },
+	"search":            func() any { return &Search{} },
 }
 
 var playerTypes = map[string]func() any{

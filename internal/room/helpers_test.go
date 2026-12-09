@@ -93,8 +93,8 @@ type env struct {
 
 func testConfig() config.Config {
 	return config.Config{
-		PresenceGrace: 150 * time.Second, VoteRatio: 0.5, VoteMin: 2,
-		StartTimeout: 45 * time.Second, StallTimeout: 30 * time.Second, FailureBreaker: 3,
+		PresenceGrace: 150 * time.Second,
+		StartTimeout:  45 * time.Second, StallTimeout: 30 * time.Second, FailureBreaker: 3,
 		PlayerReload: 4 * time.Hour, MaxQueue: 30,
 	}
 }

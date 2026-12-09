@@ -11,13 +11,13 @@ func TestReferenceOrderEndToEnd(t *testing.T) {
 	e := newEnv(t)
 	e.connect("A", "B", "C")
 	e.add("B", "b1")
-	e.add("A", "a1", "a2") // A joins before B: [A, B]
+	e.add("A", "a1", "a2") // nothing plays yet: arrival order [B, A]
 	e.playerUp()
 	var got []string
 	for e.nowPlaying() != nil {
 		got = append(got, e.finish())
 	}
-	if want := "a1 b1 a2"; join(got) != want {
+	if want := "b1 a1 a2"; join(got) != want {
 		t.Fatalf("order %q want %q", join(got), want)
 	}
 }
@@ -50,8 +50,8 @@ func TestDuplicateOrStaleEndedIgnored(t *testing.T) {
 func TestTimeoutRequeuesWithoutBreaker(t *testing.T) {
 	e := newEnv(t)
 	e.connect("A", "B")
-	e.add("B", "b1")
-	e.add("A", "a1") // [A, B]
+	e.add("A", "a1")
+	e.add("B", "b1") // [A, B]
 	e.playerUp()
 	n := e.nowPlaying() // a1, A left the rotation (last item)
 	e.clock.Add(45 * time.Second)

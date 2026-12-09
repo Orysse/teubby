@@ -73,3 +73,24 @@ func Parse(raw string) (Ref, error) {
 	}
 	return Ref{}, ErrInvalidURL
 }
+
+var (
+	ErrInvalidKey = errors.New("invalid track key")
+	ndID          = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+)
+
+// ParseKey validates an untrusted track key "<source>:<source_id>". The id
+// may reach yt-dlp (yt) or a Navidrome URL (nd), so each source has a strict pattern.
+func ParseKey(key string) (source, id string, err error) {
+	source, id, _ = strings.Cut(key, ":")
+	switch {
+	case source == "yt" && ytID.MatchString(id),
+		source == "sc" && scNumericID.MatchString(id),
+		source == "nd" && ndID.MatchString(id):
+		return source, id, nil
+	}
+	return "", "", ErrInvalidKey
+}
+
+// ValidNDID reports whether id is a well-formed Navidrome id.
+func ValidNDID(id string) bool { return ndID.MatchString(id) }

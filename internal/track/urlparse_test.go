@@ -78,3 +78,15 @@ func FuzzParse(f *testing.F) {
 		}
 	})
 }
+
+func TestParseKey(t *testing.T) {
+	for key, ok := range map[string]bool{
+		"yt:" + id: true, "sc:123": true, "nd:2kU5YVK0cM1xgD6Ckzu1Xb": true, "nd:a_b-c": true,
+		"yt:short": false, "sc:abc": false, "nd:../x": false, "nd:a/b": false, "nd:" + strings.Repeat("a", 65): false,
+		"nd:": false, "xx:1": false, id: false, "nd:a b": false, "nd:a?x=1": false,
+	} {
+		if _, _, err := ParseKey(key); (err == nil) != ok {
+			t.Errorf("ParseKey(%q) = %v, want ok=%v", key, err, ok)
+		}
+	}
+}

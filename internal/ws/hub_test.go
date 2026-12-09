@@ -22,6 +22,7 @@ import (
 	"teubby/internal/room"
 	"teubby/internal/store"
 	"teubby/internal/track"
+	"teubby/internal/track/ndtest"
 )
 
 func TestMain(m *testing.M) {
@@ -34,7 +35,18 @@ const origin = "http://localhost:8080"
 type fakeResolver struct{}
 
 func (fakeResolver) Metadata(_ context.Context, ref track.Ref) (store.Track, error) {
+	if ref.Source == "sc" {
+		return store.Track{Key: "sc:42", Source: "sc", SourceID: "42", CanonicalURL: ref.CanonicalURL, Title: "S", DurationS: 200, FetchedAt: time.Now().Unix()}, nil
+	}
 	return store.Track{Key: "yt:" + ref.ID, Source: "yt", SourceID: ref.ID, CanonicalURL: ref.CanonicalURL, Title: "T", DurationS: 700, FetchedAt: time.Now().Unix()}, nil
+}
+
+// Search returns one result per source; the sc one resolves to sc:42 through its permalink.
+func (fakeResolver) Search(_ context.Context, source, query string) ([]store.Track, error) {
+	if source == "sc" {
+		return []store.Track{{Key: "sc:42", Source: "sc", SourceID: "42", CanonicalURL: "https://soundcloud.com/a/b", Title: query}}, nil
+	}
+	return []store.Track{{Key: "yt:dQw4w9WgXcQ", Source: "yt", SourceID: "dQw4w9WgXcQ", CanonicalURL: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", Title: query}}, nil
 }
 
 type env struct {
@@ -52,7 +64,7 @@ func newEnvCfg(t *testing.T, tweak func(*config.Config)) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := config.Config{PublicOrigin: origin, PublicHost: "localhost:8080", PresenceGrace: time.Minute, VoteRatio: 0.5, VoteMin: 2,
+	cfg := config.Config{PublicOrigin: origin, PublicHost: "localhost:8080", PresenceGrace: time.Minute,
 		StartTimeout: time.Minute, StallTimeout: time.Minute, FailureBreaker: 3, PlayerReload: time.Hour, LongTrackWarn: 600 * time.Second, MaxQueue: 30, MaxFolders: 20, MaxFolderItems: 200}
 	if tweak != nil {
 		tweak(&cfg)
@@ -414,7 +426,7 @@ func TestFolders(t *testing.T) {
 	fadd := func(rest string) string {
 		return `{"v":1,"type":"folder.add","request_id":"a","folder_id":` + itoa(fid) + `,` + rest + `}`
 	}
-	send(t, c, fadd(`"track":"yt:nope"`))
+	send(t, c, fadd(`"track":"sc:999"`)) // sc key never seen in a search: no permalink to resolve
 	if m := readType(t, c, "error"); m["code"] != "not_found" {
 		t.Fatalf("unknown track: %v", m)
 	}
@@ -482,3 +494,93 @@ func TestFolders(t *testing.T) {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+func TestSearchAndAddByKey(t *testing.T) {
+	e := newEnv(t)
+	c := e.mustDial(t, "/ws/client", e.userCookie(t, "alice"))
+	readType(t, c, "state")
+	expectErr := func(msg, code string) {
+		t.Helper()
+		send(t, c, msg)
+		time.Sleep(110 * time.Millisecond) // stay under 10 messages per second
+		if m := readType(t, c, "error"); m["code"] != code || m["request_id"] != "r" {
+			t.Fatalf("%s: %v, want %s", msg, m, code)
+		}
+	}
+	search := func(source, query string) []any {
+		t.Helper()
+		send(t, c, `{"v":1,"type":"search","request_id":"s-`+source+`","source":"`+source+`","query":"`+query+`"}`)
+		m := readType(t, c, "search_results")
+		if m["request_id"] != "s-"+source || m["source"] != source {
+			t.Fatalf("%v", m)
+		}
+		return m["results"].([]any)
+	}
+	queueLen := func(n int) {
+		t.Helper()
+		for len(readType(t, c, "state")["my_queue"].([]any)) != n {
+		}
+	}
+
+	// nd is not configured
+	expectErr(`{"v":1,"type":"search","request_id":"r","source":"nd","query":"x"}`, "source_disabled")
+	expectErr(`{"v":1,"type":"queue.add","request_id":"r","track":"nd:song1"}`, "source_disabled")
+	for _, bad := range []string{`"source":"yt","query":"   "`, `"source":"yt","query":"` + strings.Repeat("é", 101) + `"`,
+		`"source":"yt","query":"a\u0007b"`, `"source":"xx","query":"a"`} {
+		expectErr(`{"v":1,"type":"search","request_id":"r",`+bad+`}`, "bad_request")
+	}
+	expectErr(`{"v":1,"type":"queue.add","request_id":"r","url":"https://youtu.be/dQw4w9WgXcQ","track":"yt:dQw4w9WgXcQ"}`, "bad_request")
+	expectErr(`{"v":1,"type":"queue.add","request_id":"r"}`, "bad_request")
+	expectErr(`{"v":1,"type":"queue.add","request_id":"r","track":"yt:../../x"}`, "bad_request")
+	expectErr(`{"v":1,"type":"queue.add","request_id":"r","track":"sc:999"}`, "not_found") // never seen in a search
+
+	// yt: a key not in tracks is resolved from its canonical URL
+	if r := search("yt", " rick "); len(r) != 1 || r[0].(map[string]any)["key"] != "yt:dQw4w9WgXcQ" ||
+		r[0].(map[string]any)["track"].(map[string]any)["title"] != "rick" {
+		t.Fatalf("%v", r)
+	}
+	send(t, c, `{"v":1,"type":"queue.add","request_id":"a1","track":"yt:dQw4w9WgXcQ"}`)
+	queueLen(1)
+	// sc: the key resolves through the permalink remembered from the search
+	if r := search("sc", "titre"); len(r) != 1 || r[0].(map[string]any)["key"] != "sc:42" {
+		t.Fatalf("%v", r)
+	}
+	send(t, c, `{"v":1,"type":"queue.add","request_id":"a2","track":"sc:42"}`)
+	queueLen(2)
+
+	// nd, configured
+	e.hub.ND = track.NewNavidrome(ndtest.New(t).URL, ndtest.User, ndtest.Password)
+	r := search("nd", "song")
+	if len(r) != 2 || r[0].(map[string]any)["key"] != "nd:song1" || r[0].(map[string]any)["track"].(map[string]any)["thumbnail_url"] != "/api/nd/cover/song1" {
+		t.Fatalf("%v", r)
+	}
+	if cover, ok := e.hub.NDCover(context.Background(), "song1"); !ok || cover != "mf-song1" {
+		t.Fatalf("cover %q %v", cover, ok)
+	}
+	if _, ok := e.hub.NDCover(context.Background(), "html1"); ok {
+		t.Fatal("cover of a song never seen")
+	}
+	send(t, c, `{"v":1,"type":"queue.add","request_id":"a3","track":"nd:html1"}`) // getSong, not from the search
+	queueLen(3)
+	if tr, err := e.st.Track(context.Background(), "nd:html1"); err != nil || tr.CoverID != "mf-html1" {
+		t.Fatalf("%+v %v", tr, err)
+	}
+	expectErr(`{"v":1,"type":"queue.add","request_id":"r","track":"nd:missing"}`, "unavailable")
+}
+
+func TestPlayerGetsNDPlay(t *testing.T) {
+	e := newEnv(t)
+	e.hub.ND = track.NewNavidrome(ndtest.New(t).URL, ndtest.User, ndtest.Password)
+	_, pc := e.playerCookie(t)
+	p := e.mustDial(t, "/ws/player", pc)
+	c := e.mustDial(t, "/ws/client", e.userCookie(t, "alice"))
+	readType(t, c, "state")
+	send(t, p, `{"v":1,"type":"hello","status":"idle"}`)
+	send(t, c, `{"v":1,"type":"queue.add","request_id":"r","track":"nd:song1"}`)
+	if m := readType(t, p, "play"); m["source"] != "nd" || m["source_id"] != "song1" {
+		t.Fatalf("play %v", m)
+	}
+	if src, id := e.hub.Playing(); src != "nd" || id != "song1" {
+		t.Fatalf("playing %s %s", src, id)
+	}
+}

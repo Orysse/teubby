@@ -23,9 +23,9 @@ func TestPresenceReconnectKeepsPlace(t *testing.T) {
 func TestPresenceGraceExpires(t *testing.T) {
 	e := newEnv(t)
 	e.connect("A", "B")
-	e.add("B", "b1")
-	e.add("A", "a1", "a2", "a3") // [A, B]
-	e.playerUp()                 // A's a1 plays
+	e.add("A", "a1", "a2", "a3")
+	e.add("B", "b1") // [A, B]: arrival order while nothing plays
+	e.playerUp()     // A's a1 plays
 	if e.nowKey() != "a1" {
 		t.Fatalf("now %s", e.nowKey())
 	}

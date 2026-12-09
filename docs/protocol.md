@@ -19,6 +19,8 @@ Both images share one public host; the gateway routes by path.
 | GET | `/auth/login`, `/auth/callback` | back | OIDC code flow; the callback redirects to `/` |
 | POST | `/auth/logout` | back | form field `csrf` = the user session's token; 303 to `/`, 403 on bad CSRF |
 | GET | `/ws/client`, `/ws/player` | back | WebSockets, below |
+| GET | `/api/nd/stream/{id}` | back | Navidrome audio for the player, see below |
+| GET | `/api/nd/cover/{id}` | back | Navidrome cover, see below |
 | GET | `/healthz` | back | JSON health, 503 if the DB is down |
 
 All back responses carry `X-Content-Type-Options: nosniff`, `Referrer-Policy`, HSTS and a deny-all CSP. The JSON endpoints send `Cache-Control: no-store`.
@@ -35,6 +37,14 @@ Tells a page which session the browser holds (cookies only, `credentials: 'same-
 | database error | 503 | `{"error":"unavailable"}` (not a logout: retry) |
 
 The client page goes to `/auth/login` unless it gets `kind: "user"`. The player page goes to `/player/login` on 401.
+
+### `GET /api/nd/stream/{id}`
+
+Proxies Navidrome's `rest/stream?id=<id>&format=raw` for the player's `<audio>` element. Requires a **player** session (otherwise 401, a user session included). `{id}` must be the `source_id` of the current track with source `nd`, otherwise 404 (also when Navidrome is not configured). The `Range` request header is forwarded; only the status (200 or 206) and `Content-Type`, `Content-Length`, `Content-Range`, `Accept-Ranges` come back, with `Cache-Control: no-store`. An upstream error, redirect or non-audio answer gives 502.
+
+### `GET /api/nd/cover/{id}`
+
+Proxies the 300 px cover of a Navidrome song (`rest/getCoverArt`). Requires a user or player session (otherwise 401). `{id}` must be a song stored by the server (in a queue, a folder, the history) or returned by a search in the last 10 minutes, otherwise 404 (also when Navidrome is not configured). The answer must be an image (not SVG), otherwise 502. `Cache-Control: private, max-age=86400`.
 
 ### `GET /api/prelogin`
 
@@ -90,6 +100,7 @@ Sent on connection and after every change. Always render the last `state` receiv
 - `rotation[].next` is the head of that person's queue (same shape as `now.track` and `my_queue[].track`), or `null` when their queue is empty. The page computes ETAs itself from `duration_s`. The player's `state` carries it too.
 - "dans N morceaux": count the members before you in `rotation`, plus 1 if `now` is not yours.
 - `me.grace_remaining_s` only appears while the server counts you as disconnected.
+- `vote.threshold` is a strict majority of the eligible voters: `n/2 + 1` (integer division), where `n` counts the rotation members with a non-empty queue, minus the owner of the current track. Only they can vote; presence does not matter. A vote stops counting when its voter leaves the rotation (queue emptied, `leave`, presence expiry, admin clear), and the threshold is rechecked after every change. With nobody eligible, `threshold` is 1 and nobody can vote.
 - `vote.voters` holds display names.
 - Mirror position: `now.position_s + (server_time − now.position_at)/1000`. Correct for the gap between your clock and `server_time` when you receive the message, and seek again when you drift by more than 2 s.
 
@@ -99,6 +110,13 @@ Sent on connection, then to every connection of the user (all tabs) after each `
 {"v":1,"type":"folders","folders":[{"id":1,"name":"Chill","items":[{"entry_id":5,"track":{"source":"yt","source_id":"dQw4w9WgXcQ","title":"…","uploader":"…","duration_s":213,"thumbnail_url":"…","url":"…"}}]}]}
 ```
 Folders are private and are not room state. Limits: 20 folders per user and 200 items per folder (`TEUBBY_MAX_FOLDERS`, `TEUBBY_MAX_FOLDER_ITEMS`); a name is trimmed, 1 to 40 characters, with no control character, and unique per user. Saved tracks are never purged from the database.
+
+### `search_results`
+Reply to `search`, to the connection that sent it.
+```json
+{"v":1,"type":"search_results","request_id":"s1","source":"yt","results":[{"key":"yt:dQw4w9WgXcQ","track":{"source":"yt","source_id":"dQw4w9WgXcQ","title":"…","uploader":"…","duration_s":213,"thumbnail_url":"https://i.ytimg.com/…","url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ"}}]}
+```
+`track` has the usual shape; `duration_s` is 0 when the search did not give it. At most 10 results for `yt` and `sc`, 20 for `nd`. Results are not checked yet (embeddable, live, preview): adding one runs the full checks, so it can still fail with the `queue.add` error codes. Pass `key` as `track` to `queue.add` or `folder.add`.
 
 ### `notice`
 ```json
@@ -123,11 +141,12 @@ Reply to a command that failed. `request_id` echoes the command's `request_id` (
 | queue limit (30), also for `folder.to_queue` when nothing could be added | `queue_full` |
 | unknown item or stale `play_id` | `not_found` |
 | missing rights | `forbidden` |
-| vote impossible (owner, too few people present) | `vote_not_allowed` |
-| server busy, or a `queue.add` or `folder.add` by `url` already running for this user | `busy` |
+| vote impossible: the voter is not in the rotation, has an empty queue, or owns the current track | `vote_not_allowed` |
+| server busy, a `queue.add` or `folder.add` already running for this user, or a `search` already running for this user | `busy` |
+| `nd` used while Navidrome is not configured (`search`, `queue.add`, `folder.add`) | `source_disabled` |
 | protocol version | `incompatible_version` |
-| malformed or unknown message | `bad_request` |
-| a folder command on a missing folder or entry, or another user's folder; `folder.add` with an unknown `track` | `not_found` |
+| malformed or unknown message, invalid track key, both or neither of `url` and `track`, invalid `search` (unknown source, query empty after trimming, over 100 characters or with control characters) | `bad_request` |
+| a folder command on a missing folder or entry, or another user's folder; an `sc` key that is neither stored nor in a recent search | `not_found` |
 | 20 folders already | `folder_limit` |
 | 200 items already in the folder | `folder_full` |
 | the user already has a folder with this name | `name_taken` |
@@ -136,13 +155,14 @@ Reply to a command that failed. `request_id` echoes the command's `request_id` (
 
 ## Client → server
 
-`request_id` is a free string chosen by the page. It is required on `queue.add` and `queue.remove` and optional elsewhere (it is echoed in `error`).
+`request_id` is a free string chosen by the page. It is required on `queue.add`, `queue.remove` and `search` and optional elsewhere (it is echoed in `error`).
 
 | `type` | Example | Rights |
 |---|---|---|
-| `queue.add` | `{"v":1,"type":"queue.add","request_id":"r1","url":"https://youtu.be/dQw4w9WgXcQ"}` | any user |
+| `queue.add` | `{"v":1,"type":"queue.add","request_id":"r1","url":"https://youtu.be/dQw4w9WgXcQ"}` or `…,"track":"nd:2kU5YVK0cM1xgD6Ckzu1Xb"}` | any user |
+| `search` | `{"v":1,"type":"search","request_id":"s1","source":"yt","query":"never gonna"}` | any user, one at a time |
 | `queue.remove` | `{"v":1,"type":"queue.remove","request_id":"r2","item_id":12}` | item owner or admin |
-| `vote.skip` | `{"v":1,"type":"vote.skip","play_id":"9f2c…"}` | present, not the track owner |
+| `vote.skip` | `{"v":1,"type":"vote.skip","play_id":"9f2c…"}` | in the rotation with a non-empty queue, not the track owner (admins too) |
 | `vote.unskip` | `{"v":1,"type":"vote.unskip","play_id":"9f2c…"}` | voter |
 | `skip` | `{"v":1,"type":"skip","play_id":"9f2c…"}` | track owner or admin |
 | `leave` | `{"v":1,"type":"leave"}` | yourself: leaves the rotation, deletes your queue |
@@ -156,9 +176,16 @@ Reply to a command that failed. `request_id` echoes the command's `request_id` (
 | `folder.remove` | `{"v":1,"type":"folder.remove","folder_id":1,"entry_id":5}` | folder owner |
 | `folder.to_queue` | `{"v":1,"type":"folder.to_queue","folder_id":1,"entry_id":5}` or without `entry_id` | folder owner |
 
-Success has no direct reply: the next `state` shows the result. Folder commands are answered by a `folders` message instead. `queue.add` (and `folder.add` by `url`) can take up to 20 s, because yt-dlp runs then.
+Success has no direct reply: the next `state` shows the result. Folder commands are answered by a `folders` message instead, `search` by `search_results`. `queue.add`, `folder.add` and `search` can take up to 20 s, because yt-dlp (or Navidrome) runs then.
 
-`folder.add` takes exactly one of `track` (`"<source>:<source_id>"`, which must already be known to the server, like the current track, a queue item or a rotation `next`; otherwise `not_found`) or `url` (validated and resolved like `queue.add`, same error codes, and it shares its one-at-a-time-per-user rule). Saving a track already in the folder succeeds and changes nothing. `folder.to_queue` goes through the same path as `queue.add` (queue limit, rotation, persistence): with an `entry_id` it adds that track; without, it adds the whole folder in order until the queue is full and replies with a `folder_queued` notice. Another user's folder is reported as `not_found`. `queue.add` can take up to 20 s, because yt-dlp runs then.
+### Adding a track: `url` or `track`
+
+`queue.add` and `folder.add` take exactly one of `url` or `track` (otherwise `bad_request`); both share one add at a time per user (`busy`). A `search` runs apart: one search at a time per user, and it does not block adds.
+
+- `url`: a YouTube or SoundCloud link, checked against the allowlist then resolved with yt-dlp.
+- `track`: a key `"<source>:<source_id>"`, e.g. a `search_results` `key`, the current track, a queue item or a rotation `next`. Forms: `yt:<11 chars [A-Za-z0-9_-]>`, `sc:<numeric id>`, `nd:<1 to 64 chars [A-Za-z0-9_-]>`; anything else is `bad_request`. A key already stored by the server is used as is. Otherwise `yt` is resolved from `https://www.youtube.com/watch?v=<id>` and `sc` from the permalink of a search result of the last 10 minutes (else `not_found`), both with the full checks (embeddable, live, preview); `nd` is read from Navidrome (`getSong`; `unavailable` if Navidrome does not know it).
+
+Folders: saving a track already in the folder succeeds and changes nothing. `folder.to_queue` goes through the same path as `queue.add` (queue limit, rotation, persistence): with an `entry_id` it adds that track; without, it adds the whole folder in order until the queue is full and replies with a `folder_queued` notice. Another user's folder is reported as `not_found`.
 
 ## Server → player
 
@@ -169,7 +196,7 @@ Success has no direct reply: the next `state` shows the result. Folder commands 
 | `reload` | `{"v":1,"type":"reload"}` |
 | `state` | same as the client `state`, with an empty `me` and `my_queue`; used only for the bar (owner, next name) |
 
-For `sc`, `source_id` is the numeric SoundCloud track id (widget URL `https://api.soundcloud.com/tracks/<id>`).
+For `sc`, `source_id` is the numeric SoundCloud track id (widget URL `https://api.soundcloud.com/tracks/<id>`). For `nd`, `source_id` is the Navidrome song id: the player plays `/api/nd/stream/<source_id>` (same origin, player cookie) in an `<audio>` element.
 
 ## Player → server
 
@@ -179,7 +206,7 @@ For `sc`, `source_id` is the numeric SoundCloud track id (widget URL `https://ap
 | `started` | `{"v":1,"type":"started","play_id":"9f2c…"}` | when the iframe starts playing |
 | `progress` | `{"v":1,"type":"progress","play_id":"9f2c…","position_s":65.2}` | every 5 s while playing |
 | `ended` | `{"v":1,"type":"ended","play_id":"9f2c…"}` | end of track |
-| `failed` | `{"v":1,"type":"failed","play_id":"9f2c…","code":150}` | iframe error: YouTube number (2, 5, 100, 101, 150, 153) or `"sc_error"` |
+| `failed` | `{"v":1,"type":"failed","play_id":"9f2c…","code":150}` | iframe or audio error: YouTube number (2, 5, 100, 101, 150, 153), `"sc_error"` or `"nd_error"` |
 
 Messages carrying a `play_id` other than the current play's are ignored, and so is anything sent by a replaced player.
 

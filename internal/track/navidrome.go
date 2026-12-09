@@ -1,0 +1,200 @@
+package track
+
+import (
+	"context"
+	"crypto/md5"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"teubby/internal/store"
+)
+
+// ErrSourceDisabled: the nd source is used while Navidrome is not configured.
+var ErrSourceDisabled = errors.New("source disabled")
+
+const (
+	ndMaxJSON  = 1 << 20
+	ndTimeout  = 10 * time.Second
+	ndAPIVer   = "1.16.1"
+	ndClientID = "teubby"
+)
+
+// Navidrome talks to a Navidrome server through the Subsonic API with a
+// service account. Request URLs carry the auth token: never log them.
+type Navidrome struct {
+	base, user, password string
+	client               *http.Client
+}
+
+// NewNavidrome returns nil when base is empty: the nd source is disabled.
+func NewNavidrome(base, user, password string) *Navidrome {
+	if base == "" {
+		return nil
+	}
+	return &Navidrome{base: strings.TrimSuffix(base, "/"), user: user, password: password, client: &http.Client{
+		Transport: &http.Transport{
+			DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+			TLSHandshakeTimeout:   5 * time.Second,
+			ResponseHeaderTimeout: ndTimeout,
+			IdleConnTimeout:       90 * time.Second,
+			MaxIdleConnsPerHost:   4,
+		},
+		// No redirects at all: the token must never be sent anywhere else.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
+}
+
+// BaseURL is the configured server URL, without trailing slash.
+func (n *Navidrome) BaseURL() string { return n.base }
+
+// get sends GET /rest/<endpoint> with token auth: t = md5(password + salt), a fresh salt per request.
+func (n *Navidrome) get(ctx context.Context, endpoint string, q url.Values, header http.Header) (*http.Response, error) {
+	salt := make([]byte, 8)
+	rand.Read(salt)
+	s := hex.EncodeToString(salt)
+	sum := md5.Sum([]byte(n.password + s))
+	q.Set("u", n.user)
+	q.Set("t", hex.EncodeToString(sum[:]))
+	q.Set("s", s)
+	q.Set("v", ndAPIVer)
+	q.Set("c", ndClientID)
+	q.Set("f", "json")
+	req, err := http.NewRequestWithContext(ctx, "GET", n.base+"/rest/"+endpoint+"?"+q.Encode(), nil)
+	if err != nil {
+		return nil, ErrResolverBroken
+	}
+	for k, v := range header {
+		req.Header[k] = v
+	}
+	resp, err := n.client.Do(req)
+	if err != nil {
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err // url.Error prints the URL, token included
+		}
+		slog.Warn("navidrome request failed", "endpoint", endpoint, "err", err)
+		if ctx.Err() != nil {
+			return nil, ErrTimeout
+		}
+		return nil, ErrResolverBroken
+	}
+	return resp, nil
+}
+
+type ndSong struct {
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Artist   string `json:"artist"`
+	Duration int    `json:"duration"`
+	CoverArt string `json:"coverArt"`
+}
+
+type ndResponse struct {
+	R struct {
+		Status string `json:"status"`
+		Error  struct {
+			Code int `json:"code"`
+		} `json:"error"`
+		Song          *ndSong `json:"song"`
+		SearchResult3 struct {
+			Song []ndSong `json:"song"`
+		} `json:"searchResult3"`
+	} `json:"subsonic-response"`
+}
+
+func (n *Navidrome) getJSON(ctx context.Context, endpoint string, q url.Values) (ndResponse, error) {
+	ctx, cancel := context.WithTimeout(ctx, ndTimeout)
+	defer cancel()
+	var out ndResponse
+	resp, err := n.get(ctx, endpoint, q, nil)
+	if err != nil {
+		return out, err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, ndMaxJSON+1))
+	switch {
+	case err != nil:
+		slog.Warn("navidrome read failed", "endpoint", endpoint, "err", err)
+		return out, ErrResolverBroken
+	case resp.StatusCode != http.StatusOK || len(b) > ndMaxJSON || json.Unmarshal(b, &out) != nil:
+		slog.Warn("navidrome bad response", "endpoint", endpoint, "status", resp.StatusCode, "bytes", len(b))
+		return out, ErrResolverBroken
+	case out.R.Status != "ok":
+		slog.Warn("navidrome error", "endpoint", endpoint, "code", out.R.Error.Code)
+		if out.R.Error.Code == 70 { // data not found
+			return out, ErrUnavailable
+		}
+		return out, ErrResolverBroken
+	}
+	return out, nil
+}
+
+// toTrack maps a song; ok is false for ids that do not pass ValidNDID.
+func (n *Navidrome) toTrack(s ndSong) (store.Track, bool) {
+	if !ValidNDID(s.ID) {
+		return store.Track{}, false
+	}
+	t := store.Track{Key: "nd:" + s.ID, Source: "nd", SourceID: s.ID, CanonicalURL: n.base + "/app/#/song/" + s.ID,
+		Title: s.Title, Uploader: s.Artist, DurationS: max(s.Duration, 0), FetchedAt: time.Now().Unix()}
+	if s.CoverArt != "" {
+		t.CoverID, t.ThumbnailURL = s.CoverArt, "/api/nd/cover/"+s.ID
+	}
+	if t.Title == "" {
+		t.Title = s.ID
+	}
+	return t, true
+}
+
+// Song resolves a song id (validated with ValidNDID) through getSong.
+func (n *Navidrome) Song(ctx context.Context, id string) (store.Track, error) {
+	out, err := n.getJSON(ctx, "getSong", url.Values{"id": {id}})
+	if err != nil {
+		return store.Track{}, err
+	}
+	if out.R.Song == nil || out.R.Song.ID != id {
+		return store.Track{}, ErrResolverBroken
+	}
+	t, _ := n.toTrack(*out.R.Song)
+	if t.DurationS <= 0 {
+		return store.Track{}, ErrNoDuration
+	}
+	return t, nil
+}
+
+// Search returns up to 20 songs; CoverID is set for the cover endpoint.
+func (n *Navidrome) Search(ctx context.Context, query string) ([]store.Track, error) {
+	out, err := n.getJSON(ctx, "search3", url.Values{"query": {query}, "songCount": {"20"}, "albumCount": {"0"}, "artistCount": {"0"}})
+	if err != nil {
+		return nil, err
+	}
+	res := []store.Track{}
+	for _, s := range out.R.SearchResult3.Song {
+		if t, ok := n.toTrack(s); ok {
+			res = append(res, t)
+		}
+	}
+	return res, nil
+}
+
+// Stream opens rest/stream for a song id, forwarding rangeHeader. The caller closes the body.
+func (n *Navidrome) Stream(ctx context.Context, id, rangeHeader string) (*http.Response, error) {
+	h := http.Header{}
+	if rangeHeader != "" {
+		h.Set("Range", rangeHeader)
+	}
+	return n.get(ctx, "stream", url.Values{"id": {id}, "format": {"raw"}}, h)
+}
+
+// Cover opens rest/getCoverArt at 300 px. The caller bounds ctx and closes the body.
+func (n *Navidrome) Cover(ctx context.Context, coverID string) (*http.Response, error) {
+	return n.get(ctx, "getCoverArt", url.Values{"id": {coverID}, "size": {"300"}}, nil)
+}

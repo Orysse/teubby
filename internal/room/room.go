@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"sort"
 	"time"
 
 	"teubby/internal/config"
@@ -61,7 +60,7 @@ type Snapshot struct {
 	Queues         map[string][]Item
 	Names          map[string]string
 	GraceRemaining map[string]time.Duration
-	Voters         []string // present voters' subs
+	Voters         []string // eligible voters' subs
 	VoteThreshold  int
 	Paused         bool
 	PlayerOnline   bool
@@ -298,6 +297,9 @@ func (r *Room) Post(c Cmd) {
 func (r *Room) exec(c Cmd) error {
 	err := r.handle(c)
 	if err == nil {
+		// Any command can change the rotation, hence who may vote and the threshold.
+		// A failed skip is logged by persist and retried after the next command.
+		r.checkVotes()
 		r.publish()
 	}
 	return err
@@ -337,10 +339,10 @@ func (r *Room) handle(c Cmd) error {
 		return err
 	case ClientConnected:
 		r.clientConnected(c)
-		return r.checkVotes()
+		return nil
 	case ClientDisconnected:
 		r.clientDisconnected(c.Sub)
-		return r.checkVotes()
+		return nil
 	case PlayerConnected:
 		r.playerOnline = true // wait for hello before playing anything
 		return nil
@@ -382,7 +384,11 @@ func (r *Room) addItem(c AddItem) error {
 	}
 	rot := r.rotation
 	if !contains(rot, c.Sub) {
-		rot = Insert(rot, c.Sub)
+		curOwner := ""
+		if r.p.cur != nil {
+			curOwner = r.p.cur.Owner
+		}
+		rot = Insert(rot, c.Sub, curOwner)
 	}
 	var id int64
 	err := r.persist(func(tx *store.Store) error {
@@ -496,52 +502,6 @@ func (r *Room) setPaused(c Cmd) error {
 	return nil
 }
 
-func (r *Room) vote(sub, playID string, on bool) error {
-	cur := r.p.cur
-	if cur == nil || playID != cur.PlayID {
-		return ErrNotFound
-	}
-	if !on {
-		delete(r.votes.voters, sub)
-		return nil
-	}
-	if sub == cur.Owner || r.conns[sub] == 0 {
-		return ErrVoteNotAllowed
-	}
-	if _, ok := Threshold(r.presentOthers(cur.Owner), r.cfg.VoteRatio, r.cfg.VoteMin); !ok {
-		return ErrVoteNotAllowed
-	}
-	r.votes.voters[sub] = true
-	slog.Info("vote", "sub", sub, "play_id", playID)
-	return r.checkVotes()
-}
-
-func (r *Room) presentOthers(owner string) int {
-	n := len(r.conns)
-	if r.conns[owner] > 0 {
-		n--
-	}
-	return n
-}
-
-// checkVotes skips the current track if present votes reach the threshold.
-// Called after every vote and presence change.
-func (r *Room) checkVotes() error {
-	cur := r.p.cur
-	if cur == nil {
-		return nil
-	}
-	thr, ok := Threshold(r.presentOthers(cur.Owner), r.cfg.VoteRatio, r.cfg.VoteMin)
-	if ok && r.votes.Count(r.votesPresent(cur.Owner)) >= thr {
-		return r.endCurrent("voted", true)
-	}
-	return nil
-}
-
-func (r *Room) votesPresent(owner string) func(string) bool {
-	return func(s string) bool { return s != owner && r.conns[s] > 0 }
-}
-
 func (r *Room) notify(sub string, n Notice) {
 	if r.conns[sub] > 0 {
 		r.hub.Notify(sub, n)
@@ -578,14 +538,8 @@ func (r *Room) publish() {
 	}
 	if cur := r.p.cur; cur != nil {
 		s.Now = &NowPlaying{cur.PlayID, cur.track, cur.Owner, cur.PositionS, cur.positionAt}
-		present := r.votesPresent(cur.Owner)
-		for v := range r.votes.voters {
-			if present(v) {
-				s.Voters = append(s.Voters, v)
-			}
-		}
-		sort.Strings(s.Voters)
-		s.VoteThreshold, _ = Threshold(r.presentOthers(cur.Owner), r.cfg.VoteRatio, r.cfg.VoteMin)
+		s.Voters = r.sortedVoters()
+		s.VoteThreshold = Threshold(r.eligibleCount())
 	}
 	r.hub.Publish(s)
 }

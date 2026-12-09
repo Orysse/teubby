@@ -4,6 +4,8 @@ dir=$(dirname "$0")
 for a in "$@"; do printf '%s\n' "$a"; done > "$HOME/args"
 for url in "$@"; do :; done
 case "$url" in
+  ytsearch10:*) cat "$dir/yt_search.json" ;;
+  scsearch10:*) cat "$dir/sc_search.json" ;;
   *v=dQw4w9WgXcQ) cat "$dir/yt_ok.json" ;;
   *v=-execABCDEF) cat "$dir/yt_dash.json" ;;
   *v=liveliveliv) cat "$dir/yt_live.json" ;;

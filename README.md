@@ -1,13 +1,14 @@
 # teubby-back
 
-Teubby plays YouTube and SoundCloud tracks on the office room's screen and speakers. Everyone adds tracks from their phone or laptop by pasting a link. Each person has their own queue, and the server takes one track from each queue in turn.
+Teubby plays YouTube, SoundCloud and Navidrome tracks on the office room's screen and speakers. Everyone adds tracks from their phone or laptop by pasting a link or searching. Each person has their own queue, and the server takes one track from each queue in turn.
 
 This repo is the **server** (Go, one binary, SQLite): the only source of truth for queues, rotation, votes and rights. It handles OIDC login, sessions, CSRF and player tokens. The pages (`/`, `/player`, `/player/login`, `/static/`) live in [teubby-front](https://github.com/Orysse/teubby-front); both images sit behind the same host and are path-routed.
 
-- **Player**: `/player`, full screen in Chromium (kiosk) on the room PC. It is the only sound output and plays through the official iframes.
+- **Player**: `/player`, full screen in Chromium (kiosk) on the room PC. It is the only sound output and plays through the official iframes (an `<audio>` element for Navidrome).
 - **Client**: `/`, on everyone's device. Queue, votes, what's playing, optional muted mirror.
 - Server and pages talk over WebSocket (`/ws/client`, `/ws/player`) and two small JSON endpoints (`/api/session`, `/api/prelogin`). The contract is in [docs/protocol.md](docs/protocol.md), the original design in [docs/designs/teubby.md](docs/designs/teubby.md) (it predates the front/back split).
-- `yt-dlp` is only used to read metadata when a track is added. If it breaks, adding stops but playback continues.
+- `yt-dlp` is only used to search and to read metadata when a track is added. If it breaks, adding stops but playback continues.
+- Navidrome (optional) is reached through its Subsonic API with a service account; the server proxies its audio (`/api/nd/stream/`, player only) and covers (`/api/nd/cover/`).
 
 ## Image
 
@@ -59,7 +60,6 @@ The room PC stays on NixOS:
 | `TEUBBY_DB_PATH` | required (image: `/data/teubby.db`) | SQLite file; backups go next to it in `backups/` |
 | `TEUBBY_YTDLP_PATH` | required (image: `/bin/yt-dlp`) | yt-dlp binary |
 | `TEUBBY_PRESENCE_GRACE` | `150s` | time before an absent person's queue is deleted |
-| `TEUBBY_VOTE_RATIO` / `TEUBBY_VOTE_MIN` | `0.5` / `2` | skip threshold `max(min, ceil(ratio × present non-owners))` |
 | `TEUBBY_START_TIMEOUT` | `45s` | `play` without `started`: the track goes back to the head of its owner's queue |
 | `TEUBBY_STALL_TIMEOUT` | `30s` | no `progress`: player flagged stalled |
 | `TEUBBY_FAILURE_BREAKER` | `3` | consecutive failures before the room pauses |
@@ -68,6 +68,9 @@ The room PC stays on NixOS:
 | `TEUBBY_MAX_QUEUE` | `30` | per person |
 | `TEUBBY_MAX_FOLDERS` / `TEUBBY_MAX_FOLDER_ITEMS` | `20` / `200` | personal folders per person / saved tracks per folder |
 | `TEUBBY_PLAYS_RETENTION` | `2160h` | play history (90 days). Tracks themselves are never purged: folders keep referencing them |
+| `TEUBBY_NAVIDROME_URL` | empty | Navidrome base URL (e.g. `http://navidrome.music.svc:4533`) for the `nd` source. Unset: `nd` is disabled (`source_disabled`). The three Navidrome variables go together |
+| `TEUBBY_NAVIDROME_USER` | empty | Navidrome service account (Subsonic token auth) |
+| `TEUBBY_NAVIDROME_PASSWORD_FILE` | empty | file containing that account's password |
 
 ## "The music stopped"
 

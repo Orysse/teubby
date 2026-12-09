@@ -126,6 +126,7 @@ func serve(ctx context.Context) error {
 		return fmt.Errorf("oidc discovery: %w", err)
 	}
 	hub := ws.NewHub(cfg, st, sess, track.NewResolver(cfg.YtDlpPath))
+	hub.ND = track.NewNavidrome(cfg.NavidromeURL, cfg.NavidromeUser, cfg.NavidromePassword)
 	sess.OnLogout = hub.CloseSession
 	rm, err := room.New(ctx, cfg, st, hub, room.RealClock)
 	if err != nil {

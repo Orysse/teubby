@@ -65,6 +65,7 @@ type Track struct {
 	DurationS    int    `json:"duration_s"`
 	ThumbnailURL string `json:"thumbnail_url"`
 	FetchedAt    int64  `json:"fetched_at"`
+	CoverID      string `json:"-"` // Navidrome coverArt id, nd only
 }
 
 type QueueItem struct {
@@ -275,20 +276,20 @@ func (s *Store) ListPlayers(ctx context.Context) ([]Player, error) {
 // --- tracks ---
 
 func (s *Store) UpsertTrack(ctx context.Context, t Track) error {
-	_, err := s.q.ExecContext(ctx, `INSERT INTO tracks (key, source, source_id, canonical_url, title, uploader, duration_s, thumbnail_url, fetched_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err := s.q.ExecContext(ctx, `INSERT INTO tracks (key, source, source_id, canonical_url, title, uploader, duration_s, thumbnail_url, fetched_at, cover_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (key) DO UPDATE SET canonical_url = excluded.canonical_url, title = excluded.title,
 			uploader = excluded.uploader, duration_s = excluded.duration_s, thumbnail_url = excluded.thumbnail_url,
-			fetched_at = excluded.fetched_at`,
-		t.Key, t.Source, t.SourceID, t.CanonicalURL, t.Title, t.Uploader, t.DurationS, t.ThumbnailURL, t.FetchedAt)
+			fetched_at = excluded.fetched_at, cover_id = excluded.cover_id`,
+		t.Key, t.Source, t.SourceID, t.CanonicalURL, t.Title, t.Uploader, t.DurationS, t.ThumbnailURL, t.FetchedAt, t.CoverID)
 	return err
 }
 
-const trackCols = `t.key, t.source, t.source_id, t.canonical_url, t.title, COALESCE(t.uploader, ''), t.duration_s, COALESCE(t.thumbnail_url, ''), t.fetched_at`
+const trackCols = `t.key, t.source, t.source_id, t.canonical_url, t.title, COALESCE(t.uploader, ''), t.duration_s, COALESCE(t.thumbnail_url, ''), t.fetched_at, COALESCE(t.cover_id, '')`
 
 func scanTrack(sc interface{ Scan(...any) error }, extra ...any) (Track, error) {
 	var t Track
-	err := sc.Scan(append(extra, &t.Key, &t.Source, &t.SourceID, &t.CanonicalURL, &t.Title, &t.Uploader, &t.DurationS, &t.ThumbnailURL, &t.FetchedAt)...)
+	err := sc.Scan(append(extra, &t.Key, &t.Source, &t.SourceID, &t.CanonicalURL, &t.Title, &t.Uploader, &t.DurationS, &t.ThumbnailURL, &t.FetchedAt, &t.CoverID)...)
 	return t, err
 }
 

@@ -18,14 +18,15 @@ func Next(list []string, queueLen func(string) int) (sub string, newList []strin
 	return "", list, false
 }
 
-// Insert places sub just before the last member (the one just served), so a
-// newcomer joins at the end of the current round.
-func Insert(list []string, sub string) []string {
-	if len(list) == 0 {
-		return []string{sub}
+// Insert adds sub at the end of the current round. Next keeps the member just
+// served (current, the owner of the playing track) at the end of the list, so a
+// newcomer goes just before them; otherwise everyone left is still waiting for
+// their turn this round and the newcomer goes last. current re-joining goes last.
+func Insert(list []string, sub, current string) []string {
+	if n := len(list); n > 0 && sub != current && list[n-1] == current {
+		return append(append(append([]string{}, list[:n-1]...), sub), current)
 	}
-	out := append([]string{}, list[:len(list)-1]...)
-	return append(out, sub, list[len(list)-1])
+	return append(append([]string{}, list...), sub)
 }
 
 func Remove(list []string, sub string) []string {
