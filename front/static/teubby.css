@@ -54,6 +54,7 @@ img { display: block; }
   transition: background-color 120ms var(--ease), color 120ms var(--ease);
 }
 .btn:active { transform: translateY(1px); }
+a.btn { text-decoration: none; }
 .btn:disabled, .btn[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
 .btn--primary { background: var(--blue); color: #fff; }
 .btn--primary:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--blue-dark); }
@@ -167,6 +168,11 @@ img { display: block; }
 .results { max-height: 420px; overflow-y: auto; border-top: 1px solid var(--line); }
 .results:empty { display: none; }
 .src { display: inline-block; margin-right: 6px; padding: 0 6px; border: 1px solid var(--line); border-radius: 2px; background: var(--neutral); color: var(--ink); font-size: 12px; font-weight: 700; line-height: 16px; }
+/* Same tag on blue (banner, kiosk bar): transparent with a white outline, white text (9.6:1). */
+.onair .src, .kiosk__bar .src { background: transparent; border-color: rgba(255, 255, 255, .7); color: #fff; }
+.onair .src { margin-right: 8px; }
+/* Kiosk: read from the room, so bigger and vertically centred on the 22 px title. */
+.kiosk__bar .src { margin-right: 14px; padding: 0 8px; border-width: 2px; font: 700 16px/24px var(--ui); letter-spacing: .04em; vertical-align: 2px; }
 .field-error { grid-column: 1 / -1; font-size: 14px; font-weight: 500; color: var(--danger); }
 
 .queue li { display: grid; grid-template-columns: 48px minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 8px 16px; border-top: 1px solid var(--line); }
@@ -186,6 +192,7 @@ img { display: block; }
 .queue--folder li { grid-template-columns: 48px minmax(0, 1fr) auto auto; }
 .folder__body > .queue { border-top: 1px solid var(--line); }
 .tag { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 2px; background: var(--rose); color: var(--ink); font-size: 12px; font-weight: 700; line-height: 18px; }
+.tag--quiet { background: transparent; border: 1px solid var(--ink-muted); color: var(--ink-muted); line-height: 16px; }
 
 /* ---- Folders ---- */
 .folders > li + li { border-top: 1px solid var(--line); }
@@ -199,6 +206,16 @@ img { display: block; }
 .folder__body { border-top: 1px solid var(--line); }
 .folder__add { padding: 12px 16px 8px; }
 .folder__tools { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 16px 12px; }
+
+/* ---- Spotify connect ---- */
+.spotify { border-top: 1px solid var(--line); }
+.spotify__bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 16px; }
+.spotify__hint { font-size: 13px; line-height: 1.4; color: var(--ink-muted); }
+.spotify__who { font-size: 14px; margin-right: 4px; }
+.spotify__msg { padding: 0 16px 12px; }
+.splaylists { max-height: 320px; overflow-y: auto; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.splaylists li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 8px 16px; border-top: 1px solid var(--line); }
+.splaylists li:first-child { border-top: 0; }
 
 /* ---- Playlist import ---- */
 .import { padding-bottom: 12px; }
@@ -319,7 +336,7 @@ img { display: block; }
 .kiosk__progress { position: absolute; left: 0; right: 0; top: 0; height: 3px; background: rgba(255, 255, 255, .28); }
 .kiosk__progress-fill { height: 100%; width: 0; background: var(--citron); }
 .kiosk__title { font: 700 22px/1.2 var(--display); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.kiosk__title span { font-family: var(--ui); font-weight: 500; color: var(--on-blue-muted); margin-left: 12px; }
+.kiosk__title > span:not(.src) { font-family: var(--ui); font-weight: 500; color: var(--on-blue-muted); margin-left: 12px; }
 .kiosk__next { font-size: 18px; font-weight: 500; white-space: nowrap; color: var(--on-blue-muted); }
 .kiosk__next strong { color: #fff; }
 /* Navidrome has no video: the cover is the visual, on the blue field. */

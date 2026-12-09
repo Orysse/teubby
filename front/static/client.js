@@ -1,4 +1,5 @@
 import { connect } from './ws.js';
+import { srcTag } from './src.js';
 
 const $ = (id) => document.getElementById(id);
 const ERRORS = {
@@ -138,6 +139,8 @@ const ws = connect({
     else if (m.type === 'search_results') onResults(m);
     else if (m.type === 'import_progress') onImportProgress(m);
     else if (m.type === 'import_done') onImportDone(m);
+    else if (m.type === 'spotify') onSpotify(m);
+    else if (m.type === 'spotify_playlists') onSpotifyPlaylists(m);
     else if (m.type === 'error') onError(m);
   },
 });
@@ -152,6 +155,9 @@ function onError(m) {
   const text = ERRORS[m.code] || m.message || 'Erreur.';
   if (afterCreate?.id === m.request_id) afterCreate = null;
   saves.delete(m.request_id);
+  if (sp.req && sp.req === m.request_id) { spotifyFailed(m.code, text, m.message); return; }
+  // spotify.disconnect carries no request_id: a request-less source_disabled can only be Spotify.
+  if (m.code === 'source_disabled' && !m.request_id) { sp.enabled = false; renderSpotify(); return; }
   if (imp?.id === m.request_id) { importFailed(IMPORT_ERRORS[m.code] || ERRORS[m.code] || m.message || 'Erreur.'); return; }
   const fp = [...fpending].find(([, p]) => p.id === m.request_id);
   if (fp) { ferrors.set(fp[0], text); endFolderAdd(fp[0], false); return; }
@@ -299,7 +305,7 @@ function resultRow(r) {
     thumbOf(t),
     h('div', { class: 'queue__text' },
       h('p', { class: 'queue__title' }, titleOf(t)),
-      h('p', { class: 'queue__by' }, h('span', { class: 'src', text: String(t.source).toUpperCase() }), t.uploader)),
+      h('p', { class: 'queue__by' }, srcTag(t.source), t.uploader)),
     h('span', { class: 'queue__dur', text: t.duration_s > 0 ? fmt(t.duration_s) : '' }),
     h('div', { class: 'queue__acts' },
       // aria-disabled, not disabled: the button keeps keyboard focus while the row is busy.
@@ -380,7 +386,7 @@ function renderOnAir() {
   $('onair-owner').parentElement.hidden = false;
   const url = safeUrl(n.track.url);
   title.replaceChildren(url ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', text: n.track.title }) : n.track.title);
-  $('onair-uploader').textContent = n.track.uploader;
+  $('onair-uploader').replaceChildren(srcTag(n.track.source), n.track.uploader);
   $('onair-owner').textContent = isMine ? 'toi' : n.owner.name;
   $('t-total').textContent = fmt(n.track.duration_s);
   const canSkip = isMine || state.me.is_admin;
@@ -480,7 +486,7 @@ function renderRotation() {
         thumbOf(nx, true),
         h('div', { class: 'queue__text' },
           h('p', { class: 'queue__title' }, titleOf(nx)),
-          h('p', { class: 'queue__by', text: fmt(nx.duration_s) })),
+          h('p', { class: 'queue__by' }, srcTag(nx.source), fmt(nx.duration_s))),
         saveButton(nx, 'save-next-' + r.sub));
       dragSource(blk, { kind: 'track', ref: trackRef(nx) });
       li.append(eta, blk);
@@ -512,7 +518,7 @@ function renderQueue() {
       thumbOf(t),
       h('div', { class: 'queue__text' },
         h('p', { class: 'queue__title' }, titleOf(t)),
-        h('p', { class: 'queue__by' }, newIds.has(it.item_id) ? h('span', { class: 'tag', text: 'nouveau' }) : null, t.uploader)),
+        h('p', { class: 'queue__by' }, srcTag(t.source), newIds.has(it.item_id) ? h('span', { class: 'tag', text: 'nouveau' }) : null, t.uploader)),
       h('span', { class: 'queue__dur', text: fmt(t.duration_s) }),
       h('div', { class: 'queue__acts' },
         saveButton(t, 'save-q-' + it.item_id),
@@ -731,7 +737,7 @@ function folderNode(f) {
       const t = it.track;
       const row = h('li', {},
         thumbOf(t),
-        h('div', { class: 'queue__text' }, h('p', { class: 'queue__title' }, titleOf(t)), h('p', { class: 'queue__by', text: t.uploader })),
+        h('div', { class: 'queue__text' }, h('p', { class: 'queue__title' }, titleOf(t)), h('p', { class: 'queue__by' }, srcTag(t.source), t.uploader)),
         h('span', { class: 'queue__dur', text: fmt(t.duration_s) }),
         h('div', { class: 'queue__acts' },
           h('button', { type: 'button', class: 'btn btn--small btn--quiet', 'data-focus': `fq-${f.id}-${it.entry_id}`, 'aria-label': `Mettre ${t.title} dans la file`, text: 'Vers la file', onclick: () => toQueue(f.id, it.entry_id) }),
@@ -782,7 +788,7 @@ const importField = (from) => $(from === 'add' ? 'add-q' : 'import-url');
 function startImport(url, from) {
   const id = rid();
   if (!send({ type: 'playlist.import', request_id: id, url })) return;
-  importField(from).value = '';
+  if (from !== 'spotify') importField(from).value = '';
   imp = { id, from, url, timer: setTimeout(() => { if (imp?.id === id) importFailed('Pas de réponse du serveur. Vérifie tes dossiers et réessaie.'); }, 30000) };
   syncAddBtn(); renderImportForm();
 }
@@ -794,6 +800,7 @@ function endImp() {
 function importFailed(text) {
   const { from, url } = imp;
   endImp();
+  if (from === 'spotify') { sp.msg = text; renderSpotify(); return; }
   if (!importField(from).value) importField(from).value = url; // give the link back
   if (from === 'add') { showAddError(text); syncAddBtn(); } else showImportError(text);
 }
@@ -808,6 +815,7 @@ function renderImportForm() {
   const b = $('import-btn');
   b.setAttribute('aria-disabled', String(busy)); // aria-disabled keeps keyboard focus on the button
   b.textContent = busy ? 'Import en cours…' : 'Importer une playlist';
+  for (const x of document.querySelectorAll('.splaylists .btn')) x.setAttribute('aria-disabled', String(busy));
 }
 $('import-form').addEventListener('submit', (ev) => {
   ev.preventDefault();
@@ -862,7 +870,7 @@ function jobNode(j) {
   const stop = cancelling.has(j.job_id);
   return h('li', { class: 'import-job' },
     h('div', { class: 'import-job__top' },
-      h('span', { class: 'import-job__name' }, h('span', { class: 'src', text: String(j.source).toUpperCase() }), name),
+      h('span', { class: 'import-job__name' }, srcTag(j.source), name),
       h('span', { class: 'import-job__count', text: `${j.done}/${j.total}` })),
     h('div', { class: 'import-job__bar', role: 'progressbar', 'aria-label': `Import de ${name}`, 'aria-valuemin': 0, 'aria-valuemax': j.total, 'aria-valuenow': j.done, 'aria-valuetext': `${j.done} sur ${j.total}` }, fill),
     h('div', { class: 'import-job__bottom' },
@@ -890,6 +898,85 @@ function reportNode(id, r) {
       type: 'button', class: 'btn btn--small btn--quiet', 'data-focus': 'unm-x-' + id, text: 'Fermer', 'aria-label': `Fermer la liste des morceaux non trouvés de ${r.name}`,
       onclick: () => { reports.delete(id); renderFolders(); document.querySelector(`[data-focus="ft-${CSS.escape(String(r.folder_id))}"]`)?.focus(); },
     }));
+}
+
+// --- Spotify connect (private playlists). The back end owns the OAuth flow: connecting is a plain navigation. ---
+const sp = { enabled: false, connected: false, name: '', open: false, req: null, items: null, msg: '', timer: null };
+
+function onSpotify(m) {
+  const hadFocus = $('spotify').contains(document.activeElement);
+  const was = sp.connected;
+  Object.assign(sp, { enabled: !!m.enabled, connected: !!m.enabled && !!m.connected, name: typeof m.name === 'string' ? m.name : '' });
+  if (!sp.connected) { clearTimeout(sp.timer); Object.assign(sp, { open: false, req: null, items: null, msg: '' }); }
+  renderSpotify();
+  // The control that had focus is gone (connect <-> disconnect): hand focus to its successor.
+  if (hadFocus && was !== sp.connected && sp.enabled) (sp.connected ? $('spotify-list') : $('spotify-login')).focus();
+}
+function loadPlaylists() {
+  const id = rid();
+  if (!send({ type: 'spotify.playlists', request_id: id })) return;
+  clearTimeout(sp.timer);
+  Object.assign(sp, { open: true, req: id, items: null, msg: '' });
+  sp.timer = setTimeout(() => { if (sp.req === id) spotifyFailed('timeout', 'Pas de réponse du serveur. Réessaie.'); }, 25000);
+  renderSpotify();
+}
+function onSpotifyPlaylists(m) {
+  if (!sp.req || m.request_id !== sp.req) return;
+  clearTimeout(sp.timer); sp.req = null;
+  sp.items = (Array.isArray(m.playlists) ? m.playlists : []).filter((p) => p && typeof p.id === 'string' && p.name);
+  renderSpotify();
+}
+function spotifyFailed(code, text, message) {
+  clearTimeout(sp.timer); sp.req = null;
+  if (code === 'source_disabled') sp.enabled = false; // connect not configured on this server: hide the section
+  else sp.msg = message || text;
+  renderSpotify();
+}
+function importSpotify(p) {
+  if (imp || jobs.size) { toast(IMPORT_ERRORS.busy, 'warn'); return; }
+  sp.msg = '';
+  startImport('https://open.spotify.com/playlist/' + encodeURIComponent(p.id), 'spotify');
+}
+function renderSpotify() {
+  $('spotify').hidden = !sp.enabled;
+  if (!sp.enabled) return;
+  const c = sp.connected;
+  $('spotify-login').hidden = $('spotify-hint').hidden = c;
+  $('spotify-who').hidden = $('spotify-list').hidden = $('spotify-out').hidden = !c;
+  $('spotify-who').replaceChildren(...(sp.name ? ['Spotify : ', h('strong', { text: sp.name })] : ['Spotify connecté']));
+  $('spotify-list').setAttribute('aria-expanded', String(c && sp.open));
+  const show = c && sp.open, list = sp.items;
+  const msg = !show ? '' : sp.msg || (sp.req ? 'Chargement de tes playlists…' : list && !list.length ? 'Aucune playlist sur ce compte.' : '');
+  $('spotify-msg').textContent = msg;
+  $('spotify-msg').hidden = !msg;
+  $('spotify-msg').classList.toggle('is-error', !!sp.msg);
+  $('spotify-playlists').hidden = !(show && list?.length);
+  const busy = !!imp || jobs.size > 0;
+  fill($('spotify-playlists'), show && list ? list.map((p) => h('li', {},
+    h('div', { class: 'queue__text' },
+      h('p', { class: 'queue__title', text: p.name }),
+      h('p', { class: 'queue__by' }, p.public === false ? h('span', { class: 'tag tag--quiet', text: 'privée' }) : null,
+        [p.owner, plural(Number(p.tracks) || 0, 'morceau', 'morceaux')].filter(Boolean).join(' · '))),
+    h('button', {
+      type: 'button', class: 'btn btn--small btn--quiet', 'data-focus': 'sp-' + p.id, 'aria-disabled': String(busy),
+      'aria-label': `Importer la playlist ${p.name}`, text: 'Importer', onclick: () => importSpotify(p),
+    }))) : []);
+}
+$('spotify-list').addEventListener('click', () => {
+  if (!sp.open) { loadPlaylists(); return; }
+  clearTimeout(sp.timer); Object.assign(sp, { open: false, req: null, msg: '' });
+  renderSpotify();
+});
+$('spotify-out').addEventListener('click', async () => {
+  if (await confirmDialog('Déconnecter Spotify ?', 'Tu ne pourras plus importer tes playlists privées tant que tu ne te reconnectes pas.', 'Déconnecter')) send({ type: 'spotify.disconnect' });
+});
+{ // The server redirects back to /?spotify=connected|error after the OAuth round trip.
+  const url = new URL(location.href), r = url.searchParams.get('spotify');
+  if (r) {
+    if (r === 'connected') toast('Spotify connecté.'); else if (r === 'error') toast('Connexion Spotify échouée.', 'error');
+    url.searchParams.delete('spotify');
+    history.replaceState(null, '', url.pathname + url.search + url.hash);
+  }
 }
 
 renderSearch();

@@ -1,6 +1,7 @@
 // Kiosk: plays what the server orders. WS: play/stop/reload in, hello/started/progress/ended/failed out.
 // The bar takes owner and next name from `state` (anonymous view), title/position from the iframe APIs.
 import { connect } from './ws.js';
+import { srcTag } from './src.js';
 
 const $ = (id) => document.getElementById(id);
 const YT_ERRORS = [2, 5, 100, 101, 150, 153];
@@ -75,7 +76,7 @@ function hello() {
 // --- state machine: idle -> loading -> playing -> ended | idle ---
 function play(m) {
   halt(true);
-  const c = cur = { play_id: m.play_id, source: m.source, source_id: m.source_id, start_s: m.start_s || 0, status: 'loading', pos: m.start_s || 0, dur: 0, title: '', author: '' };
+  const c = cur = { play_id: m.play_id, source: m.source, source_id: m.source_id, gain_db: m.gain_db, start_s: m.start_s || 0, status: 'loading', pos: m.start_s || 0, dur: 0, title: '', author: '' };
   $('idle-msg').textContent = 'Chargement…';
   const run = { yt: ytPlay, sc: scPlay, nd: ndPlay }[m.source];
   if (!run) return fail(c, 'unsupported_source');
@@ -196,6 +197,8 @@ function ndPlay(c) {
   ND.img = cover; ND.title = Object.assign(document.createElement('p'), { className: 'kiosk__cover-title' });
   ND.by = Object.assign(document.createElement('p'), { className: 'kiosk__cover-by' });
   ndHolder.replaceChildren(cover, ND.title, ND.by); ndHolder.hidden = false;
+  // Loudness: only Navidrome carries gain_db (<= 0). A new Audio starts at volume 1, so nothing to reset.
+  a.volume = Number.isFinite(c.gain_db) ? Math.min(1, Math.pow(10, c.gain_db / 20)) : 1;
   a.controls = false; a.preload = 'auto';
   a.addEventListener('loadedmetadata', () => {
     if (!live()) return;
@@ -228,9 +231,10 @@ function drawBar() {
   const n = room?.now?.play_id === c.play_id ? room.now : null;
   if (c.source === 'nd') drawNd(c, n);
   const t = $('bar-title');
-  t.textContent = c.title || 'Lecture en cours';
-  if (c.author) t.append(Object.assign(document.createElement('span'), { textContent: c.author }));
-  if (n) t.prepend(Object.assign(document.createElement('strong'), { textContent: n.owner.name + ' · ' }));
+  t.replaceChildren(
+    ...(n ? [Object.assign(document.createElement('strong'), { textContent: n.owner.name + ' · ' })] : []),
+    srcTag(c.source), c.title || 'Lecture en cours',
+    ...(c.author ? [Object.assign(document.createElement('span'), { textContent: c.author })] : []));
   const next = room?.rotation?.[0]?.name;
   $('bar-next').hidden = !next;
   $('bar-next').replaceChildren(...(next ? ['Ensuite : ', Object.assign(document.createElement('strong'), { textContent: next })] : []));

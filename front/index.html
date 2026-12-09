@@ -106,6 +106,17 @@
           <p class="import__hint" id="import-hint">YouTube, Deezer ou Spotify (playlists publiques). Quelques minutes pour les longues.</p>
           <p class="field-error" id="import-error" role="alert" hidden></p>
         </form>
+        <div class="spotify" id="spotify" hidden>
+          <div class="spotify__bar">
+            <a class="btn btn--small btn--ghost" id="spotify-login" href="/auth/spotify/login" hidden>Connecter Spotify</a>
+            <p class="spotify__hint" id="spotify-hint" hidden>pour importer tes playlists privées</p>
+            <p class="spotify__who" id="spotify-who" hidden></p>
+            <button type="button" class="btn btn--small btn--quiet" id="spotify-list" aria-expanded="false" aria-controls="spotify-playlists" hidden>Mes playlists Spotify</button>
+            <button type="button" class="btn btn--small btn--quiet btn--danger" id="spotify-out" hidden>Déconnecter</button>
+          </div>
+          <p class="hint spotify__msg" id="spotify-msg" role="status" hidden></p>
+          <ul class="splaylists" id="spotify-playlists" aria-label="Mes playlists Spotify" hidden></ul>
+        </div>
         <ul class="imports" id="imports" aria-label="Imports en cours"></ul>
         <p class="hint" id="folders-empty" hidden>Aucun dossier. Crée-en un pour ranger des morceaux pour plus tard.</p>
         <ul class="folders" id="folders"></ul>
