@@ -172,7 +172,11 @@ func (n *Navidrome) Song(ctx context.Context, id string) (store.Track, error) {
 
 // Search returns up to 20 songs; CoverID is set for the cover endpoint.
 func (n *Navidrome) Search(ctx context.Context, query string) ([]store.Track, error) {
-	out, err := n.getJSON(ctx, "search3", url.Values{"query": {query}, "songCount": {"20"}, "albumCount": {"0"}, "artistCount": {"0"}})
+	return n.search(ctx, query, "20")
+}
+
+func (n *Navidrome) search(ctx context.Context, query, count string) ([]store.Track, error) {
+	out, err := n.getJSON(ctx, "search3", url.Values{"query": {query}, "songCount": {count}, "albumCount": {"0"}, "artistCount": {"0"}})
 	if err != nil {
 		return nil, err
 	}

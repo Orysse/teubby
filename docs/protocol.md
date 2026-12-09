@@ -111,6 +111,14 @@ Sent on connection, then to every connection of the user (all tabs) after each `
 ```
 Folders are private and are not room state. Limits: 20 folders per user and 200 items per folder (`TEUBBY_MAX_FOLDERS`, `TEUBBY_MAX_FOLDER_ITEMS`); a name is trimmed, 1 to 40 characters, with no control character, and unique per user. Saved tracks are never purged from the database.
 
+### `import_progress` and `import_done`
+Playlist import (see [Importing a playlist](#importing-a-playlist)), sent to every connection of the user. `import_progress` comes when the job starts, then at most every second or every 5 tracks, and again on every new connection while the job runs: the page rebuilds its job rows from it. There, `unmatched` is a count.
+```json
+{"v":1,"type":"import_progress","job_id":"…","folder_id":3,"name":"Ma playlist","source":"dz","total":120,"done":40,"matched":37,"unmatched":3}
+{"v":1,"type":"import_done","job_id":"…","folder_id":3,"name":"Ma playlist","total":120,"matched":110,"unmatched":[{"artist":"…","title":"…"}],"truncated":false,"cancelled":false}
+```
+`source` is `yt`, `dz` or `sp`. `total` counts the tracks processed, after the cap. `truncated` means the playlist had more tracks than the folder limit (or the folder filled up meanwhile). `cancelled` means `playlist.import_cancel`, the folder was deleted, or the server stopped. While a job runs, `folders` is re-sent at most every 2 s as items arrive, and once at the end, before `import_done`.
+
 ### `search_results`
 Reply to `search`, to the connection that sent it.
 ```json
@@ -132,7 +140,7 @@ Reply to a command that failed. `request_id` echoes the command's `request_id` (
 
 | Cause | `code` |
 |---|---|
-| URL outside the allowlist | `invalid_url` |
+| URL outside the allowlist; unsupported playlist link; a Deezer short link (`link.deezer.com`, with its own message) | `invalid_url` |
 | live or premiere | `live_not_allowed` |
 | embedding forbidden | `not_embeddable` |
 | no duration, video unavailable | `unavailable` |
@@ -142,12 +150,13 @@ Reply to a command that failed. `request_id` echoes the command's `request_id` (
 | unknown item or stale `play_id` | `not_found` |
 | missing rights | `forbidden` |
 | vote impossible: the voter is not in the rotation, has an empty queue, or owns the current track | `vote_not_allowed` |
-| server busy, a `queue.add` or `folder.add` already running for this user, or a `search` already running for this user | `busy` |
-| `nd` used while Navidrome is not configured (`search`, `queue.add`, `folder.add`) | `source_disabled` |
+| server busy, a `queue.add` or `folder.add` already running for this user, or a `search` already running for this user, or a `playlist.import` already running for this user | `busy` |
+| `nd` used while Navidrome is not configured (`search`, `queue.add`, `folder.add`); a Spotify playlist while Spotify is not configured | `source_disabled` |
+| playlist unknown, private or empty; a Spotify editorial or algorithmic playlist (blocked for new Spotify apps) | `playlist_unavailable` |
 | protocol version | `incompatible_version` |
 | malformed or unknown message, invalid track key, both or neither of `url` and `track`, invalid `search` (unknown source, query empty after trimming, over 100 characters or with control characters) | `bad_request` |
 | a folder command on a missing folder or entry, or another user's folder; an `sc` key that is neither stored nor in a recent search | `not_found` |
-| 20 folders already | `folder_limit` |
+| 20 folders already (also for `playlist.import`, which creates one) | `folder_limit` |
 | 200 items already in the folder | `folder_full` |
 | the user already has a folder with this name | `name_taken` |
 | folder name empty, over 40 characters or with control characters | `invalid_name` |
@@ -175,8 +184,10 @@ Reply to a command that failed. `request_id` echoes the command's `request_id` (
 | `folder.add` | `{"v":1,"type":"folder.add","folder_id":1,"track":"yt:dQw4w9WgXcQ"}` or `…,"url":"https://youtu.be/dQw4w9WgXcQ"}` | folder owner |
 | `folder.remove` | `{"v":1,"type":"folder.remove","folder_id":1,"entry_id":5}` | folder owner |
 | `folder.to_queue` | `{"v":1,"type":"folder.to_queue","folder_id":1,"entry_id":5}` or without `entry_id` | folder owner |
+| `playlist.import` | `{"v":1,"type":"playlist.import","request_id":"p1","url":"https://www.deezer.com/fr/playlist/908622995"}` | any user, one at a time |
+| `playlist.import_cancel` | `{"v":1,"type":"playlist.import_cancel","job_id":"…"}` | job owner (`not_found` otherwise) |
 
-Success has no direct reply: the next `state` shows the result. Folder commands are answered by a `folders` message instead, `search` by `search_results`. `queue.add`, `folder.add` and `search` can take up to 20 s, because yt-dlp (or Navidrome) runs then.
+Success has no direct reply: the next `state` shows the result. Folder commands are answered by a `folders` message instead, `search` by `search_results`, `playlist.import` by `import_progress` (or an `error` if the playlist cannot be read), `playlist.import_cancel` by `import_done`. `queue.add`, `folder.add` and `search` can take up to 20 s, because yt-dlp (or Navidrome) runs then.
 
 ### Adding a track: `url` or `track`
 
@@ -186,6 +197,25 @@ Success has no direct reply: the next `state` shows the result. Folder commands 
 - `track`: a key `"<source>:<source_id>"`, e.g. a `search_results` `key`, the current track, a queue item or a rotation `next`. Forms: `yt:<11 chars [A-Za-z0-9_-]>`, `sc:<numeric id>`, `nd:<1 to 64 chars [A-Za-z0-9_-]>`; anything else is `bad_request`. A key already stored by the server is used as is. Otherwise `yt` is resolved from `https://www.youtube.com/watch?v=<id>` and `sc` from the permalink of a search result of the last 10 minutes (else `not_found`), both with the full checks (embeddable, live, preview); `nd` is read from Navidrome (`getSong`; `unavailable` if Navidrome does not know it).
 
 Folders: saving a track already in the folder succeeds and changes nothing. `folder.to_queue` goes through the same path as `queue.add` (queue limit, rotation, persistence): with an `entry_id` it adds that track; without, it adds the whole folder in order until the queue is full and replies with a `folder_queued` notice. Another user's folder is reported as `not_found`.
+
+### Importing a playlist
+
+`playlist.import` reads the playlist, creates a **new** folder named after it and fills it in the background, in playlist order, skipping duplicates. The name is trimmed to 40 characters, with " (2)", " (3)", … on a name clash. One import runs at a time per user (`busy`). The job goes on when the page closes. It stops when done, on `playlist.import_cancel`, when its folder is deleted, or when the server restarts: jobs live in memory only, and the folder keeps what was imported.
+
+Accepted links (anything else is `invalid_url`):
+
+| Source | Forms |
+|---|---|
+| YouTube (`yt`) | `https://{www.,m.,music.}youtube.com/playlist?list=<id>` or `…/watch?v=…&list=<id>`, with `<id>` = `[A-Za-z0-9_-]{2,64}`. Mixes (`list=RD…`) are refused: they are generated per viewer and have no finite list. |
+| Deezer (`dz`) | `https://www.deezer.com/[xx/]playlist/<digits>`. No `link.deezer.com` short links. |
+| Spotify (`sp`) | `https://open.spotify.com/[intl-xx/]playlist/<22 base62 chars>`; the query string is ignored. Needs the server's Spotify app credentials, otherwise `source_disabled`. |
+
+At most `TEUBBY_MAX_FOLDER_ITEMS` (200) tracks are imported: the first ones, with `truncated: true`. YouTube entries are saved straight from the playlist listing; deleted or private videos are reported unmatched. Their playability is checked at play time, like any track. Deezer and Spotify tracks are matched one by one:
+1. Navidrome: same title and primary artist, duration within 10 % or 5 s;
+2. MusicBrainz, by ISRC: a linked YouTube video;
+3. a YouTube search: the first of 5 results within the duration tolerance, with live, cover, remix and similar versions tried last.
+
+A track with no match is listed in `import_done.unmatched`; no random video is taken.
 
 ## Server → player
 

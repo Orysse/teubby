@@ -1,0 +1,6 @@
+{"_type": "playlist", "id": "PLgoodlist", "title": "My \u0007YouTube list", "extractor": "youtube:tab", "entries": [
+ {"_type": "url", "ie_key": "Youtube", "id": "dQw4w9WgXcQ", "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "title": "Never Gonna Give You Up", "channel": "Rick Astley", "duration": 213.0, "thumbnails": [{"url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"}]},
+ {"_type": "url", "ie_key": "Youtube", "id": "deletedxxxx", "url": "https://www.youtube.com/watch?v=deletedxxxx", "title": "[Deleted video]", "duration": null},
+ {"_type": "url", "ie_key": "Youtube", "id": "../../etc", "url": "https://evil.example/watch?v=aaaaaaaaaaa", "title": "Off-site", "duration": 100},
+ {"_type": "url", "ie_key": "Youtube", "id": "aaaaaaaaaaa", "url": "https://www.youtube.com/watch?v=aaaaaaaaaaa", "title": "Second", "uploader": "Up", "duration": 99.6}
+]}

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -134,7 +135,7 @@ func (r *Resolver) run(ctx context.Context, out any, opts []string, target strin
 // shortcut: matches yt-dlp's English error strings, refresh when yt-dlp rewords them.
 func isUnavailable(stderr string) bool {
 	s := strings.ToLower(stderr)
-	for _, m := range []string{"video unavailable", "private video", "has been removed", "is not available", "http error 404", "http error 410"} {
+	for _, m := range []string{"video unavailable", "private video", "has been removed", "is not available", "does not exist", "http error 404", "http error 410"} {
 		if strings.Contains(s, m) {
 			return true
 		}
@@ -192,19 +193,22 @@ func toTrack(ref Ref, out ytdlpOutput) (store.Track, error) {
 	return t, nil
 }
 
+type ytdlpEntry struct {
+	ID         json.RawMessage `json:"id"`
+	URL        string          `json:"url"`
+	WebpageURL string          `json:"webpage_url"`
+	Title      string          `json:"title"`
+	Uploader   string          `json:"uploader"`
+	Channel    string          `json:"channel"`
+	Duration   *float64        `json:"duration"`
+	Thumbnails []struct {
+		URL string `json:"url"`
+	} `json:"thumbnails"`
+}
+
 type searchOutput struct {
-	Entries []struct {
-		ID         json.RawMessage `json:"id"`
-		URL        string          `json:"url"`
-		WebpageURL string          `json:"webpage_url"`
-		Title      string          `json:"title"`
-		Uploader   string          `json:"uploader"`
-		Channel    string          `json:"channel"`
-		Duration   *float64        `json:"duration"`
-		Thumbnails []struct {
-			URL string `json:"url"`
-		} `json:"thumbnails"`
-	} `json:"entries"`
+	Title   string       `json:"title"` // the playlist title, for Playlist
+	Entries []ytdlpEntry `json:"entries"`
 }
 
 var searchPrefix = map[string]string{"yt": "ytsearch10:", "sc": "scsearch10:"}
@@ -217,37 +221,79 @@ func (r *Resolver) Search(ctx context.Context, source, query string) ([]store.Tr
 	if !ok {
 		return nil, ErrInvalidKey
 	}
+	return r.search(ctx, source, prefix+query)
+}
+
+// SearchTop5 is Search for playlist matching: the first 5 YouTube results.
+func (r *Resolver) SearchTop5(ctx context.Context, query string) ([]store.Track, error) {
+	return r.search(ctx, "yt", "ytsearch5:"+query)
+}
+
+func (r *Resolver) search(ctx context.Context, source, target string) ([]store.Track, error) {
 	var out searchOutput
 	// The query sits after "--" and inside the prefix: it can never become an option.
-	if err := r.run(ctx, &out, nil, prefix+query); err != nil {
+	if err := r.run(ctx, &out, nil, target); err != nil {
 		return nil, err
 	}
 	res := []store.Track{}
 	for _, e := range out.Entries {
-		ref, err := Parse(e.WebpageURL)
-		if err != nil {
-			if ref, err = Parse(e.URL); err != nil {
-				continue
-			}
+		if t, ok := e.track(source); ok {
+			res = append(res, t)
 		}
-		id := strings.Trim(string(e.ID), `"`)
-		if ref.Source != source || (source == "yt" && id != ref.ID) || (source == "sc" && !scNumericID.MatchString(id)) {
-			continue
-		}
-		t := store.Track{Key: source + ":" + id, Source: source, SourceID: id, CanonicalURL: ref.CanonicalURL,
-			Title: e.Title, Uploader: cmp.Or(e.Uploader, e.Channel)}
-		if d := e.Duration; d != nil && *d > 0 && *d < 1e7 {
-			t.DurationS = int(math.Round(*d))
-		}
-		for _, th := range e.Thumbnails {
-			if strings.HasPrefix(th.URL, "https://") {
-				t.ThumbnailURL = th.URL // yt-dlp lists them smallest first
-			}
-		}
-		if t.Title == "" {
-			t.Title = t.CanonicalURL
-		}
-		res = append(res, t)
 	}
 	return res, nil
+}
+
+// track maps a flat entry; ok is false unless its URL passes Parse for source and matches its id.
+func (e ytdlpEntry) track(source string) (store.Track, bool) {
+	ref, err := Parse(e.WebpageURL)
+	if err != nil {
+		if ref, err = Parse(e.URL); err != nil {
+			return store.Track{}, false
+		}
+	}
+	id := strings.Trim(string(e.ID), `"`)
+	if ref.Source != source || (source == "yt" && id != ref.ID) || (source == "sc" && !scNumericID.MatchString(id)) {
+		return store.Track{}, false
+	}
+	t := store.Track{Key: source + ":" + id, Source: source, SourceID: id, CanonicalURL: ref.CanonicalURL,
+		Title: e.Title, Uploader: cmp.Or(e.Uploader, e.Channel)}
+	if d := e.Duration; d != nil && *d > 0 && *d < 1e7 {
+		t.DurationS = int(math.Round(*d))
+	}
+	for _, th := range e.Thumbnails {
+		if strings.HasPrefix(th.URL, "https://") {
+			t.ThumbnailURL = th.URL // yt-dlp lists them smallest first
+		}
+	}
+	if t.Title == "" {
+		t.Title = t.CanonicalURL
+	}
+	return t, true
+}
+
+// Playlist lists a YouTube playlist with --flat-playlist: up to limit+1
+// entries, so the caller can tell it was truncated. Entries keep their flat
+// metadata and are NOT resolved one by one (that would be one yt-dlp call per
+// track): embeddability is only checked at play time, where a failure is
+// skipped as for any track. Entries without a valid id or a duration (deleted,
+// private, live) get a nil Track and are reported as unmatched.
+func (r *Resolver) Playlist(ctx context.Context, ref PlaylistRef, limit int) (Playlist, error) {
+	var out searchOutput
+	err := r.run(ctx, &out, []string{"--playlist-end", strconv.Itoa(limit + 1)}, ref.CanonicalURL)
+	if errors.Is(err, ErrUnavailable) {
+		return Playlist{}, ErrPlaylistUnavailable
+	}
+	if err != nil {
+		return Playlist{}, err
+	}
+	p := Playlist{Name: out.Title}
+	for _, e := range out.Entries {
+		en := Entry{Artist: cmp.Or(e.Uploader, e.Channel), Title: e.Title}
+		if t, ok := e.track("yt"); ok && t.DurationS > 0 {
+			en.Track, en.DurationS = &t, t.DurationS
+		}
+		p.Entries = append(p.Entries, en)
+	}
+	return p, nil
 }

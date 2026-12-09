@@ -30,6 +30,11 @@ func (h *Hub) sendFolders(ctx context.Context, sub string, only *conn) {
 		only.enqueue(msg)
 		return
 	}
+	h.sendUser(sub, msg)
+}
+
+// sendUser sends msg to every connection of sub.
+func (h *Hub) sendUser(sub string, msg any) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for c := range h.clients {
@@ -56,6 +61,9 @@ func (h *Hub) handleFolder(ctx context.Context, c *conn, m *FolderCmd) {
 		err = h.Store.RenameFolder(ctx, sub, m.FolderID, m.Name)
 	case "folder.delete":
 		err = h.Store.DeleteFolder(ctx, sub, m.FolderID)
+		if err == nil {
+			h.cancelImportInto(sub, m.FolderID)
+		}
 	case "folder.remove":
 		err = h.Store.RemoveFolderItem(ctx, sub, m.FolderID, m.EntryID)
 	case "folder.add":

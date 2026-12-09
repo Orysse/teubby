@@ -118,3 +118,31 @@ func TestNavidrome(t *testing.T) {
 		})
 	}
 }
+
+func TestSpotifyOptional(t *testing.T) {
+	dir := t.TempDir()
+	full, empty := filepath.Join(dir, "full"), filepath.Join(dir, "empty")
+	os.WriteFile(full, []byte(" sp-secret\n"), 0o600)
+	os.WriteFile(empty, []byte("\n"), 0o600)
+	for name, c := range map[string]struct {
+		id, file   string
+		wantSecret string
+	}{
+		"enabled":      {"cid", full, "sp-secret"},
+		"no id":        {"", full, ""},
+		"missing file": {"cid", filepath.Join(dir, "nope"), ""},
+		"empty file":   {"cid", empty, ""},
+		"nothing set":  {"", "", ""},
+	} {
+		setRequired(t)
+		t.Setenv("TEUBBY_SPOTIFY_CLIENT_ID", c.id)
+		t.Setenv("TEUBBY_SPOTIFY_CLIENT_SECRET_FILE", c.file)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("%s: startup failed: %v", name, err)
+		}
+		if cfg.SpotifyClientSecret != c.wantSecret || (c.wantSecret == "") != (cfg.SpotifyClientID == "") {
+			t.Errorf("%s: id %q secret %q", name, cfg.SpotifyClientID, cfg.SpotifyClientSecret)
+		}
+	}
+}

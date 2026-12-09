@@ -52,7 +52,7 @@ func New(t *testing.T) *httptest.Server {
 			}
 			fail(w, 70)
 		case "/rest/search3":
-			if q.Get("songCount") != "20" || q.Get("albumCount") != "0" || q.Get("artistCount") != "0" {
+			if (q.Get("songCount") != "20" && q.Get("songCount") != "10") || q.Get("albumCount") != "0" || q.Get("artistCount") != "0" {
 				fail(w, 10)
 				return
 			}

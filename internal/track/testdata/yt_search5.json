@@ -1,0 +1,6 @@
+{"_type": "playlist", "id": "q", "title": "q", "extractor": "youtube:search", "entries": [
+ {"_type": "url", "ie_key": "Youtube", "id": "liveversion", "url": "https://www.youtube.com/watch?v=liveversion", "title": "Song (Live at Wembley)", "channel": "A", "duration": 200.0},
+ {"_type": "url", "ie_key": "Youtube", "id": "toolongxxxx", "url": "https://www.youtube.com/watch?v=toolongxxxx", "title": "Song 1 hour", "channel": "A", "duration": 3600.0},
+ {"_type": "url", "ie_key": "Youtube", "id": "nodurationx", "url": "https://www.youtube.com/watch?v=nodurationx", "title": "Song", "channel": "A", "duration": null},
+ {"_type": "url", "ie_key": "Youtube", "id": "officialxxx", "url": "https://www.youtube.com/watch?v=officialxxx", "title": "Song (Official Video)", "channel": "A", "duration": 210.0}
+]}

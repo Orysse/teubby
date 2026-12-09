@@ -125,8 +125,15 @@ func serve(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("oidc discovery: %w", err)
 	}
-	hub := ws.NewHub(cfg, st, sess, track.NewResolver(cfg.YtDlpPath))
+	res := track.NewResolver(cfg.YtDlpPath)
+	hub := ws.NewHub(cfg, st, sess, res)
 	hub.ND = track.NewNavidrome(cfg.NavidromeURL, cfg.NavidromeUser, cfg.NavidromePassword)
+	hub.Import = &track.Importer{YT: res, ND: hub.ND, MB: track.NewMusicBrainz("https://musicbrainz.org"),
+		DZ: track.NewDeezer("https://api.deezer.com"),
+		SP: track.NewSpotify(cfg.SpotifyClientID, cfg.SpotifyClientSecret, "https://accounts.spotify.com", "https://api.spotify.com")}
+	if hub.Import.SP == nil {
+		slog.Info("spotify import disabled")
+	}
 	sess.OnLogout = hub.CloseSession
 	rm, err := room.New(ctx, cfg, st, hub, room.RealClock)
 	if err != nil {

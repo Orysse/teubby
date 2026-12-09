@@ -13,31 +13,33 @@ import (
 )
 
 type Config struct {
-	PublicOrigin      string // normalized, e.g. "https://teubby.example.com"
-	PublicHost        string // host[:port] of PublicOrigin
-	ListenAddr        string
-	TrustedProxies    []netip.Prefix
-	OIDCIssuer        string
-	OIDCClientID      string
-	OIDCClientSecret  string
-	AdminSubs         map[string]bool
-	AdminEmails       map[string]bool
-	AdminGroup        string // OIDC group whose members are admins; checked at login
-	DBPath            string
-	YtDlpPath         string
-	PresenceGrace     time.Duration
-	StartTimeout      time.Duration
-	StallTimeout      time.Duration
-	FailureBreaker    int
-	PlayerReload      time.Duration
-	LongTrackWarn     time.Duration
-	MaxQueue          int
-	MaxFolders        int // per user
-	MaxFolderItems    int // per folder
-	PlaysRetention    time.Duration
-	NavidromeURL      string // normalized, no trailing slash; empty: the nd source is disabled
-	NavidromeUser     string
-	NavidromePassword string
+	PublicOrigin        string // normalized, e.g. "https://teubby.example.com"
+	PublicHost          string // host[:port] of PublicOrigin
+	ListenAddr          string
+	TrustedProxies      []netip.Prefix
+	OIDCIssuer          string
+	OIDCClientID        string
+	OIDCClientSecret    string
+	AdminSubs           map[string]bool
+	AdminEmails         map[string]bool
+	AdminGroup          string // OIDC group whose members are admins; checked at login
+	DBPath              string
+	YtDlpPath           string
+	PresenceGrace       time.Duration
+	StartTimeout        time.Duration
+	StallTimeout        time.Duration
+	FailureBreaker      int
+	PlayerReload        time.Duration
+	LongTrackWarn       time.Duration
+	MaxQueue            int
+	MaxFolders          int // per user
+	MaxFolderItems      int // per folder
+	PlaysRetention      time.Duration
+	NavidromeURL        string // normalized, no trailing slash; empty: the nd source is disabled
+	NavidromeUser       string
+	NavidromePassword   string
+	SpotifyClientID     string // empty: Spotify imports are disabled
+	SpotifyClientSecret string
 }
 
 // Load reads the full server configuration. Any invalid value is an error.
@@ -116,6 +118,7 @@ func Load() (Config, error) {
 	if err != nil {
 		errs = append(errs, err)
 	}
+	c.SpotifyClientID, c.SpotifyClientSecret = loadSpotify()
 	return c, errors.Join(errs...)
 }
 
@@ -194,4 +197,20 @@ func loadNavidrome() (base, user, password string, err error) {
 		return "", "", "", errors.New("TEUBBY_NAVIDROME_PASSWORD_FILE: empty")
 	}
 	return strings.TrimSuffix(u.String(), "/"), user, password, nil
+}
+
+// loadSpotify reads the optional Spotify credentials. Both may be missing in
+// the cluster (the secret file appears once created): Spotify is enabled only
+// with a client id and a non-empty secret file, and never fails startup.
+func loadSpotify() (id, secret string) {
+	id = os.Getenv("TEUBBY_SPOTIFY_CLIENT_ID")
+	f := os.Getenv("TEUBBY_SPOTIFY_CLIENT_SECRET_FILE")
+	if id == "" || f == "" {
+		return "", ""
+	}
+	b, err := os.ReadFile(f)
+	if secret = strings.TrimSpace(string(b)); err != nil || secret == "" {
+		return "", ""
+	}
+	return id, secret
 }

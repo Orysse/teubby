@@ -7,7 +7,7 @@ This repo is the **server** (Go, one binary, SQLite): the only source of truth f
 - **Player**: `/player`, full screen in Chromium (kiosk) on the room PC. It is the only sound output and plays through the official iframes (an `<audio>` element for Navidrome).
 - **Client**: `/`, on everyone's device. Queue, votes, what's playing, optional muted mirror.
 - Server and pages talk over WebSocket (`/ws/client`, `/ws/player`) and two small JSON endpoints (`/api/session`, `/api/prelogin`). The contract is in [docs/protocol.md](docs/protocol.md), the original design in [docs/designs/teubby.md](docs/designs/teubby.md) (it predates the front/back split).
-- `yt-dlp` is only used to search and to read metadata when a track is added. If it breaks, adding stops but playback continues.
+- `yt-dlp` is only used to search, to list YouTube playlists on import, and to read metadata when a track is added. If it breaks, adding stops but playback continues.
 - Navidrome (optional) is reached through its Subsonic API with a service account; the server proxies its audio (`/api/nd/stream/`, player only) and covers (`/api/nd/cover/`).
 
 ## Image
@@ -71,6 +71,22 @@ The room PC stays on NixOS:
 | `TEUBBY_NAVIDROME_URL` | empty | Navidrome base URL (e.g. `http://navidrome.music.svc:4533`) for the `nd` source. Unset: `nd` is disabled (`source_disabled`). The three Navidrome variables go together |
 | `TEUBBY_NAVIDROME_USER` | empty | Navidrome service account (Subsonic token auth) |
 | `TEUBBY_NAVIDROME_PASSWORD_FILE` | empty | file containing that account's password |
+| `TEUBBY_SPOTIFY_CLIENT_ID` | empty | Spotify app client id for playlist imports (client credentials) |
+| `TEUBBY_SPOTIFY_CLIENT_SECRET_FILE` | empty | file containing the app secret. Spotify imports are enabled only with a client id **and** a non-empty readable file; otherwise the server starts anyway, logs `spotify import disabled` and answers `source_disabled` |
+
+## Playlist import
+
+A user pastes a YouTube, Deezer or Spotify playlist link; the server fills a new personal folder named after it in the background (forms and messages in [docs/protocol.md](docs/protocol.md#importing-a-playlist)).
+
+- **Limits**: one running import per user; at most `TEUBBY_MAX_FOLDER_ITEMS` tracks (the first ones; the rest is reported as truncated); the new folder counts against `TEUBBY_MAX_FOLDERS`.
+- **In memory only**: jobs are lost on restart. The folder keeps what was already imported; paste the link again for the rest (duplicates are skipped).
+- **YouTube**: one `yt-dlp --flat-playlist` call lists the videos, which are saved as they are (no per-video check: a video that cannot be embedded fails at play time and is skipped).
+- **Deezer and Spotify**: each track is matched in order:
+  1. Navidrome (if configured): `search3`, same normalized title (case, accents, punctuation, "feat." and "(Remastered …)" ignored), same primary artist, duration within ±10 % or ±5 s;
+  2. MusicBrainz, when the ISRC is known (Spotify and Deezer both give it): a YouTube link on the recording. At most 1 request per second for the whole server;
+  3. YouTube search (`ytsearch5:`): the first result within the duration tolerance, live / cover / karaoke / remix / sped up / 8D / 1 hour / loop versions last unless the source title says so. No result within tolerance: the track is reported unmatched.
+- **Outbound hosts** (for network policies): `api.deezer.com`, `accounts.spotify.com`, `api.spotify.com`, `musicbrainz.org`, plus YouTube through yt-dlp.
+- **Spotify**: editorial and algorithmic playlists (made by Spotify) cannot be read by new apps and give `playlist_unavailable`.
 
 ## "The music stopped"
 
@@ -91,7 +107,8 @@ yt-dlp and deno come from `nixpkgs-unstable` through this flake. Merge Renovate'
 ```sh
 nix develop                 # go, gopls, yt-dlp, deno
 go test -race ./...         # needs gcc for -race
-go test -fuzz=FuzzParse -fuzztime=60s ./internal/track
+go test -fuzz=^FuzzParse$ -fuzztime=60s ./internal/track
+go test -fuzz=FuzzParsePlaylist -fuzztime=60s ./internal/track
 nix flake check             # builds the package, which runs the tests
 nix build .#image
 ```

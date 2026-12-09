@@ -45,20 +45,22 @@ type Hub struct {
 	Sessions *auth.Sessions
 	Resolver Resolver
 	ND       *track.Navidrome // nil: the nd source is disabled
+	Import   *track.Importer  // nil: playlist imports are disabled
 	Room     *room.Room
 	Now      func() time.Time
 
 	mu        sync.Mutex
 	clients   map[*conn]bool
 	player    *conn
-	adding    map[string]bool // subs with a queue.add or folder.add in flight
-	searching map[string]bool // subs with a search in flight
+	adding    map[string]bool       // subs with a queue.add or folder.add in flight
+	searching map[string]bool       // subs with a search in flight
+	imports   map[string]*importJob // running playlist import per sub
 	last      room.Snapshot
 	recent    recentCache
 }
 
 func NewHub(cfg config.Config, st *store.Store, sess *auth.Sessions, res Resolver) *Hub {
-	return &Hub{Cfg: cfg, Store: st, Sessions: sess, Resolver: res, Now: time.Now, clients: map[*conn]bool{}, adding: map[string]bool{}, searching: map[string]bool{}}
+	return &Hub{Cfg: cfg, Store: st, Sessions: sess, Resolver: res, Now: time.Now, clients: map[*conn]bool{}, adding: map[string]bool{}, searching: map[string]bool{}, imports: map[string]*importJob{}}
 }
 
 type conn struct {
@@ -130,6 +132,7 @@ func (h *Hub) serve(w http.ResponseWriter, r *http.Request, kind string) {
 	defer h.unregister(c)
 	if kind == auth.KindUser {
 		h.sendFolders(ctx, c.user.Sub, c)
+		h.sendImportProgress(c)
 	}
 	go h.writeLoop(ctx, c)
 	go h.pingLoop(ctx, c)
@@ -266,6 +269,12 @@ func (h *Hub) handleClient(ctx context.Context, c *conn, msg any) {
 		return
 	case *FolderCmd:
 		h.handleFolder(ctx, c, m)
+		return
+	case *PlaylistImport:
+		h.importPlaylist(c, m)
+		return
+	case *ImportCancel:
+		h.cancelImport(c, m)
 		return
 	case *QueueRemove:
 		cmd, reqID = room.RemoveItem{Sub: sub, IsAdmin: isAdmin, ItemID: m.ItemID}, m.RequestID
@@ -407,6 +416,9 @@ var errorCodes = []struct {
 }{
 	{ErrVersion, "incompatible_version", "version du protocole incompatible, rechargement"},
 	{ErrBadMessage, "bad_request", "message invalide"},
+	{track.ErrShortLink, "invalid_url", "liens courts Deezer non pris en charge : ouvre le lien et copie l'adresse complète (deezer.com/…/playlist/…)"},
+	{track.ErrInvalidPlaylistURL, "invalid_url", "lien de playlist non pris en charge (YouTube, Deezer ou Spotify)"},
+	{track.ErrPlaylistUnavailable, "playlist_unavailable", "playlist introuvable, privée ou vide (les playlists éditoriales Spotify ne sont pas accessibles)"},
 	{track.ErrInvalidURL, "invalid_url", "lien non pris en charge (YouTube ou SoundCloud uniquement)"},
 	{track.ErrLive, "live_not_allowed", "les directs et premières ne sont pas acceptés"},
 	{track.ErrNotEmbeddable, "not_embeddable", "cette vidéo ne peut pas être intégrée"},
@@ -579,6 +591,11 @@ func (h *Hub) CloseSession(idHash []byte) {
 
 // CloseAll closes every connection with 1001 (server shutdown) and waits.
 func (h *Hub) CloseAll() {
+	h.mu.Lock()
+	for _, j := range h.imports {
+		j.cancel()
+	}
+	h.mu.Unlock()
 	var wg sync.WaitGroup
 	for _, c := range h.conns() {
 		wg.Add(1)

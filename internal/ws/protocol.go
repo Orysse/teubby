@@ -126,6 +126,35 @@ type SearchResults struct {
 	Results   []SearchResult `json:"results"`
 }
 
+type ImportProgress struct {
+	Header
+	JobID     string `json:"job_id"`
+	FolderID  int64  `json:"folder_id"`
+	Name      string `json:"name"`
+	Source    string `json:"source"` // yt, dz or sp
+	Total     int    `json:"total"`
+	Done      int    `json:"done"`
+	Matched   int    `json:"matched"`
+	Unmatched int    `json:"unmatched"`
+}
+
+type UnmatchedView struct {
+	Artist string `json:"artist"`
+	Title  string `json:"title"`
+}
+
+type ImportDone struct {
+	Header
+	JobID     string          `json:"job_id"`
+	FolderID  int64           `json:"folder_id"`
+	Name      string          `json:"name"`
+	Total     int             `json:"total"`
+	Matched   int             `json:"matched"`
+	Unmatched []UnmatchedView `json:"unmatched"`
+	Truncated bool            `json:"truncated"`
+	Cancelled bool            `json:"cancelled"`
+}
+
 type ErrorMsg struct {
 	Header
 	RequestID string `json:"request_id"`
@@ -185,6 +214,18 @@ type FolderCmd struct {
 	URL       string `json:"url,omitempty"`
 }
 
+type PlaylistImport struct {
+	Header
+	RequestID string `json:"request_id"`
+	URL       string `json:"url"`
+}
+
+type ImportCancel struct {
+	Header
+	RequestID string `json:"request_id,omitempty"`
+	JobID     string `json:"job_id"`
+}
+
 // --- server -> player ---
 
 type Play struct {
@@ -228,22 +269,24 @@ type Failed struct {
 }
 
 var clientTypes = map[string]func() any{
-	"queue.add":         func() any { return &QueueAdd{} },
-	"queue.remove":      func() any { return &QueueRemove{} },
-	"vote.skip":         func() any { return &PlayCmd{} },
-	"vote.unskip":       func() any { return &PlayCmd{} },
-	"skip":              func() any { return &PlayCmd{} },
-	"leave":             func() any { return &BareCmd{} },
-	"admin.pause":       func() any { return &BareCmd{} },
-	"admin.resume":      func() any { return &BareCmd{} },
-	"admin.clear_queue": func() any { return &ClearQueue{} },
-	"folder.create":     func() any { return &FolderCmd{} },
-	"folder.rename":     func() any { return &FolderCmd{} },
-	"folder.delete":     func() any { return &FolderCmd{} },
-	"folder.add":        func() any { return &FolderCmd{} },
-	"folder.remove":     func() any { return &FolderCmd{} },
-	"folder.to_queue":   func() any { return &FolderCmd{} },
-	"search":            func() any { return &Search{} },
+	"queue.add":              func() any { return &QueueAdd{} },
+	"queue.remove":           func() any { return &QueueRemove{} },
+	"vote.skip":              func() any { return &PlayCmd{} },
+	"vote.unskip":            func() any { return &PlayCmd{} },
+	"skip":                   func() any { return &PlayCmd{} },
+	"leave":                  func() any { return &BareCmd{} },
+	"admin.pause":            func() any { return &BareCmd{} },
+	"admin.resume":           func() any { return &BareCmd{} },
+	"admin.clear_queue":      func() any { return &ClearQueue{} },
+	"folder.create":          func() any { return &FolderCmd{} },
+	"folder.rename":          func() any { return &FolderCmd{} },
+	"folder.delete":          func() any { return &FolderCmd{} },
+	"folder.add":             func() any { return &FolderCmd{} },
+	"folder.remove":          func() any { return &FolderCmd{} },
+	"folder.to_queue":        func() any { return &FolderCmd{} },
+	"search":                 func() any { return &Search{} },
+	"playlist.import":        func() any { return &PlaylistImport{} },
+	"playlist.import_cancel": func() any { return &ImportCancel{} },
 }
 
 var playerTypes = map[string]func() any{
