@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+
+	"teubby/internal/track"
 )
 
 const ProtocolVersion = 1
@@ -155,6 +157,20 @@ type ImportDone struct {
 	Cancelled bool            `json:"cancelled"`
 }
 
+// SpotifyMsg is the user's Spotify connection state.
+type SpotifyMsg struct {
+	Header
+	Enabled   bool   `json:"enabled"`
+	Connected bool   `json:"connected"`
+	Name      string `json:"name"`
+}
+
+type SpotifyPlaylists struct {
+	Header
+	RequestID string                  `json:"request_id"`
+	Playlists []track.SpotifyPlaylist `json:"playlists"`
+}
+
 type ErrorMsg struct {
 	Header
 	RequestID string `json:"request_id"`
@@ -226,14 +242,21 @@ type ImportCancel struct {
 	JobID     string `json:"job_id"`
 }
 
+// SpotifyCmd is spotify.playlists and spotify.disconnect.
+type SpotifyCmd struct {
+	Header
+	RequestID string `json:"request_id,omitempty"`
+}
+
 // --- server -> player ---
 
 type Play struct {
 	Header
-	PlayID   string  `json:"play_id"`
-	Source   string  `json:"source"`
-	SourceID string  `json:"source_id"`
-	StartS   float64 `json:"start_s"`
+	PlayID   string   `json:"play_id"`
+	Source   string   `json:"source"`
+	SourceID string   `json:"source_id"`
+	StartS   float64  `json:"start_s"`
+	GainDB   *float64 `json:"gain_db,omitempty"` // nd only
 }
 
 type Stop struct {
@@ -287,6 +310,8 @@ var clientTypes = map[string]func() any{
 	"search":                 func() any { return &Search{} },
 	"playlist.import":        func() any { return &PlaylistImport{} },
 	"playlist.import_cancel": func() any { return &ImportCancel{} },
+	"spotify.playlists":      func() any { return &SpotifyCmd{} },
+	"spotify.disconnect":     func() any { return &SpotifyCmd{} },
 }
 
 var playerTypes = map[string]func() any{

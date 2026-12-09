@@ -28,8 +28,9 @@ type Importer struct {
 	SP *Spotify
 }
 
-// Fetch returns at most limit entries, in playlist order.
-func (im *Importer) Fetch(ctx context.Context, ref PlaylistRef, limit int) (Playlist, error) {
+// Fetch returns at most limit entries, in playlist order. spToken, when not
+// nil, reads a Spotify playlist with that user token instead of the app token.
+func (im *Importer) Fetch(ctx context.Context, ref PlaylistRef, limit int, spToken TokenFunc) (Playlist, error) {
 	var p Playlist
 	var err error
 	switch {
@@ -38,7 +39,7 @@ func (im *Importer) Fetch(ctx context.Context, ref PlaylistRef, limit int) (Play
 	case ref.Source == "dz" && im.DZ != nil:
 		p, err = im.DZ.Playlist(ctx, ref.ID, limit)
 	case ref.Source == "sp" && im.SP != nil:
-		p, err = im.SP.Playlist(ctx, ref.ID, limit)
+		p, err = im.SP.Playlist(ctx, ref.ID, limit, spToken)
 	default:
 		return p, ErrSourceDisabled
 	}

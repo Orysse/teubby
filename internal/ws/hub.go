@@ -44,8 +44,9 @@ type Hub struct {
 	Store    *store.Store
 	Sessions *auth.Sessions
 	Resolver Resolver
-	ND       *track.Navidrome // nil: the nd source is disabled
-	Import   *track.Importer  // nil: playlist imports are disabled
+	ND       *track.Navidrome     // nil: the nd source is disabled
+	Import   *track.Importer      // nil: playlist imports are disabled
+	SPLink   *auth.SpotifyConnect // nil: per-user Spotify connect is disabled
 	Room     *room.Room
 	Now      func() time.Time
 
@@ -55,12 +56,13 @@ type Hub struct {
 	adding    map[string]bool       // subs with a queue.add or folder.add in flight
 	searching map[string]bool       // subs with a search in flight
 	imports   map[string]*importJob // running playlist import per sub
+	listing   map[string]bool       // subs with a spotify.playlists in flight
 	last      room.Snapshot
 	recent    recentCache
 }
 
 func NewHub(cfg config.Config, st *store.Store, sess *auth.Sessions, res Resolver) *Hub {
-	return &Hub{Cfg: cfg, Store: st, Sessions: sess, Resolver: res, Now: time.Now, clients: map[*conn]bool{}, adding: map[string]bool{}, searching: map[string]bool{}, imports: map[string]*importJob{}}
+	return &Hub{Cfg: cfg, Store: st, Sessions: sess, Resolver: res, Now: time.Now, clients: map[*conn]bool{}, adding: map[string]bool{}, searching: map[string]bool{}, imports: map[string]*importJob{}, listing: map[string]bool{}}
 }
 
 type conn struct {
@@ -133,6 +135,7 @@ func (h *Hub) serve(w http.ResponseWriter, r *http.Request, kind string) {
 	if kind == auth.KindUser {
 		h.sendFolders(ctx, c.user.Sub, c)
 		h.sendImportProgress(c)
+		h.sendSpotify(ctx, c.user.Sub, c)
 	}
 	go h.writeLoop(ctx, c)
 	go h.pingLoop(ctx, c)
@@ -275,6 +278,9 @@ func (h *Hub) handleClient(ctx context.Context, c *conn, msg any) {
 		return
 	case *ImportCancel:
 		h.cancelImport(c, m)
+		return
+	case *SpotifyCmd:
+		h.handleSpotify(ctx, c, m)
 		return
 	case *QueueRemove:
 		cmd, reqID = room.RemoveItem{Sub: sub, IsAdmin: isAdmin, ItemID: m.ItemID}, m.RequestID
@@ -433,6 +439,7 @@ var errorCodes = []struct {
 	{room.ErrVoteNotAllowed, "vote_not_allowed", "vote impossible"},
 	{room.ErrBusy, "busy", "occupé, réessaie dans un instant"},
 	{track.ErrSourceDisabled, "source_disabled", "source non configurée"},
+	{auth.ErrSpotifyNotConnected, "spotify_not_connected", "compte Spotify non connecté"},
 	{track.ErrInvalidKey, "bad_request", "message invalide"},
 	{store.ErrNotFound, "not_found", "introuvable"},
 	{store.ErrFolderLimit, "folder_limit", "trop de dossiers"},
@@ -512,7 +519,7 @@ func (h *Hub) SendPlayer(o room.PlayerOrder) {
 	var msg any
 	switch o.Type {
 	case "play":
-		msg = Play{hdr("play"), o.PlayID, o.Source, o.SourceID, o.StartS}
+		msg = Play{hdr("play"), o.PlayID, o.Source, o.SourceID, o.StartS, o.GainDB}
 	case "stop":
 		msg = Stop{hdr("stop"), o.PlayID}
 	default:

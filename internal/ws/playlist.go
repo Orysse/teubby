@@ -104,7 +104,7 @@ func folderName(name string, n int) string {
 // runImport returns an error only before the folder exists; afterwards the
 // outcome is reported by import_done.
 func (h *Hub) runImport(ctx context.Context, sub string, job *importJob, ref track.PlaylistRef) error {
-	p, err := h.Import.Fetch(ctx, ref, h.Cfg.MaxFolderItems)
+	p, err := h.Import.Fetch(ctx, ref, h.Cfg.MaxFolderItems, h.spotifyToken(ctx, sub, ref))
 	if err != nil {
 		return err
 	}

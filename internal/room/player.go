@@ -19,7 +19,13 @@ func newPlayID() string {
 func (r *Room) qlen(sub string) int { return len(r.queues[sub]) }
 
 func (r *Room) sendPlay(c *current) {
-	r.hub.SendPlayer(PlayerOrder{Type: "play", PlayID: c.PlayID, Source: c.track.Source, SourceID: c.track.SourceID, StartS: c.PositionS})
+	var gain *float64
+	if c.track.Source == "nd" {
+		if gain = c.track.GainDB; gain == nil { // stored before gain_db existed
+			gain = &r.cfg.NDDefaultGainDB
+		}
+	}
+	r.hub.SendPlayer(PlayerOrder{Type: "play", PlayID: c.PlayID, Source: c.track.Source, SourceID: c.track.SourceID, StartS: c.PositionS, GainDB: gain})
 }
 
 // startNext plays the next track of the rotation, unless paused, already

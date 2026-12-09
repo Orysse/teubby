@@ -33,6 +33,7 @@ const (
 type Navidrome struct {
 	base, user, password string
 	client               *http.Client
+	DefaultGainDB        float64 // gain of songs without ReplayGain data
 }
 
 // NewNavidrome returns nil when base is empty: the nd source is disabled.
@@ -40,7 +41,7 @@ func NewNavidrome(base, user, password string) *Navidrome {
 	if base == "" {
 		return nil
 	}
-	return &Navidrome{base: strings.TrimSuffix(base, "/"), user: user, password: password, client: &http.Client{
+	return &Navidrome{base: strings.TrimSuffix(base, "/"), user: user, password: password, DefaultGainDB: -6, client: &http.Client{
 		Transport: &http.Transport{
 			DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
 			TLSHandshakeTimeout:   5 * time.Second,
@@ -96,6 +97,24 @@ type ndSong struct {
 	Artist   string `json:"artist"`
 	Duration int    `json:"duration"`
 	CoverArt string `json:"coverArt"`
+	// OpenSubsonic. The peaks are not read: we only ever attenuate, so nothing can clip.
+	ReplayGain *struct {
+		TrackGain *float64 `json:"trackGain"`
+		AlbumGain *float64 `json:"albumGain"`
+	} `json:"replayGain"`
+}
+
+// gainDB aligns ReplayGain 2 (-18 LUFS) with YouTube (about -14 LUFS): the
+// track gain + 4 dB, else the album gain + 4 dB, else def; clamped to [-20, 0].
+func (s ndSong) gainDB(def float64) *float64 {
+	g := def
+	if rg := s.ReplayGain; rg != nil && rg.TrackGain != nil {
+		g = *rg.TrackGain + 4
+	} else if rg != nil && rg.AlbumGain != nil {
+		g = *rg.AlbumGain + 4
+	}
+	g = min(max(g, -20), 0)
+	return &g
 }
 
 type ndResponse struct {
@@ -144,7 +163,8 @@ func (n *Navidrome) toTrack(s ndSong) (store.Track, bool) {
 		return store.Track{}, false
 	}
 	t := store.Track{Key: "nd:" + s.ID, Source: "nd", SourceID: s.ID, CanonicalURL: n.base + "/app/#/song/" + s.ID,
-		Title: s.Title, Uploader: s.Artist, DurationS: max(s.Duration, 0), FetchedAt: time.Now().Unix()}
+		Title: s.Title, Uploader: s.Artist, DurationS: max(s.Duration, 0), FetchedAt: time.Now().Unix(),
+		GainDB: s.gainDB(n.DefaultGainDB)}
 	if s.CoverArt != "" {
 		t.CoverID, t.ThumbnailURL = s.CoverArt, "/api/nd/cover/"+s.ID
 	}

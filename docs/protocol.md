@@ -18,6 +18,7 @@ Both images share one public host; the gateway routes by path.
 | POST | `/player/login` | back | form `csrf`, `token`; double-submit check against the `teubby_csrf_pre` cookie; 303 to `/player` with the `teubby_player` cookie, 403 on bad CSRF, 401 on bad token, 429 when rate-limited |
 | GET | `/auth/login`, `/auth/callback` | back | OIDC code flow; the callback redirects to `/` |
 | POST | `/auth/logout` | back | form field `csrf` = the user session's token; 303 to `/`, 403 on bad CSRF |
+| GET | `/auth/spotify/login`, `/auth/spotify/callback` | back | per-user Spotify connection, see below (only mounted when Spotify connect is enabled, 404 otherwise) |
 | GET | `/ws/client`, `/ws/player` | back | WebSockets, below |
 | GET | `/api/nd/stream/{id}` | back | Navidrome audio for the player, see below |
 | GET | `/api/nd/cover/{id}` | back | Navidrome cover, see below |
@@ -45,6 +46,15 @@ Proxies Navidrome's `rest/stream?id=<id>&format=raw` for the player's `<audio>` 
 ### `GET /api/nd/cover/{id}`
 
 Proxies the 300 px cover of a Navidrome song (`rest/getCoverArt`). Requires a user or player session (otherwise 401). `{id}` must be a song stored by the server (in a queue, a folder, the history) or returned by a search in the last 10 minutes, otherwise 404 (also when Navidrome is not configured). The answer must be an image (not SVG), otherwise 502. `Cache-Control: private, max-age=86400`.
+
+### `GET /auth/spotify/login` and `GET /auth/spotify/callback`
+
+Connect the user's Spotify account (authorization code flow with PKCE S256, scopes `playlist-read-private playlist-read-collaborative`) so `playlist.import` can read their private and collaborative playlists. Enabled only with the Spotify app credentials **and** `TEUBBY_TOKEN_KEY_FILE`; otherwise these routes are 404 and the `spotify.*` commands answer `source_disabled`. The page reaches `/auth/spotify/login` by a plain navigation (a link), not `fetch`.
+
+- `login` needs a user session (otherwise 302 to `/auth/login`). It sets the `teubby_sp` cookie (HttpOnly, Secure, SameSite=Lax, Path=/auth/spotify, 10 min) and redirects to `https://accounts.spotify.com/authorize` with `client_id`, `response_type=code`, `redirect_uri` (`<origin>/auth/spotify/callback`), `scope`, `state`, `code_challenge` and `code_challenge_method=S256`. The cookie is encrypted with the token key (AES-256-GCM) and holds the state, the PKCE verifier, an expiry and a hash of the session that started the flow.
+- `callback` deletes the cookie in every case and needs a user session (otherwise 302 to `/auth/login`). It checks the cookie (decrypts, not expired, same session), then the `state` (constant time), and only then Spotify's `error`. It exchanges the code (client secret + verifier), reads `/v1/me` and stores the refresh token encrypted. It redirects to `/?spotify=connected`, or to `/?spotify=error` on any failure; the cause is only logged, tokens and codes never are. Every tab of the user then gets a `spotify` message.
+
+Disconnecting (`spotify.disconnect`) deletes the stored token; Spotify's API cannot revoke a grant, so the user removes the app themselves at <https://www.spotify.com/account/apps/>.
 
 ### `GET /api/prelogin`
 
@@ -119,6 +129,20 @@ Playlist import (see [Importing a playlist](#importing-a-playlist)), sent to eve
 ```
 `source` is `yt`, `dz` or `sp`. `total` counts the tracks processed, after the cap. `truncated` means the playlist had more tracks than the folder limit (or the folder filled up meanwhile). `cancelled` means `playlist.import_cancel`, the folder was deleted, or the server stopped. While a job runs, `folders` is re-sent at most every 2 s as items arrive, and once at the end, before `import_done`.
 
+### `spotify`
+The user's Spotify connection. Sent on connection, then to every connection of the user after a connect, a `spotify.disconnect`, or when Spotify revoked the access.
+```json
+{"v":1,"type":"spotify","enabled":true,"connected":true,"name":"Alice"}
+```
+`enabled` is false when the server has no Spotify connect (`connected` is then false and `name` empty). `name` is the Spotify display name, or the Spotify user id when there is none.
+
+### `spotify_playlists`
+Reply to `spotify.playlists`, to the connection that sent it: the user's own, followed and collaborative playlists (`GET /v1/me/playlists`), at most 200, in Spotify's order.
+```json
+{"v":1,"type":"spotify_playlists","request_id":"sp1","playlists":[{"id":"37i9dQZF1DXcBWIGoYBM5M","name":"Ma playlist","owner":"Alice","tracks":42,"public":false}]}
+```
+`id` is always 22 base62 characters (other entries are skipped): import one with `playlist.import` and `url` = `https://open.spotify.com/playlist/<id>`. `owner` is the owner's display name (or id). `tracks` is Spotify's count, before the import skips local files and episodes.
+
 ### `search_results`
 Reply to `search`, to the connection that sent it.
 ```json
@@ -130,7 +154,7 @@ Reply to `search`, to the connection that sent it.
 ```json
 {"v":1,"type":"notice","level":"warn","code":"queue_cleared","message":"ta file a été vidée"}
 ```
-`level`: `info`, `warn` or `error`. Codes: `track_failed` (to the owner), `queue_cleared` (to the person; delivered at the next connection if they were away), `player_stalled` and `breaker_tripped` (connected admins), `long_track` (the sender, after adding a track over 10 min), `folder_queued` (level `info`, reply to `folder.to_queue` without `entry_id`: how many tracks were added).
+`level`: `info`, `warn` or `error`. Codes: `track_failed` (to the owner), `queue_cleared` (to the person; delivered at the next connection if they were away), `player_stalled` and `breaker_tripped` (connected admins), `long_track` (the sender, after adding a track over 10 min), `folder_queued` (level `info`, reply to `folder.to_queue` without `entry_id`: how many tracks were added), `spotify_disconnected` (level `warn`, to the user: Spotify refused the refresh token, the link was deleted; a `spotify` message follows)
 
 ### `error`
 Reply to a command that failed. `request_id` echoes the command's `request_id` (empty if there was none).
@@ -151,7 +175,8 @@ Reply to a command that failed. `request_id` echoes the command's `request_id` (
 | missing rights | `forbidden` |
 | vote impossible: the voter is not in the rotation, has an empty queue, or owns the current track | `vote_not_allowed` |
 | server busy, a `queue.add` or `folder.add` already running for this user, or a `search` already running for this user, or a `playlist.import` already running for this user | `busy` |
-| `nd` used while Navidrome is not configured (`search`, `queue.add`, `folder.add`); a Spotify playlist while Spotify is not configured | `source_disabled` |
+| `nd` used while Navidrome is not configured (`search`, `queue.add`, `folder.add`); a Spotify playlist while Spotify is not configured; `spotify.playlists` or `spotify.disconnect` while Spotify connect is not enabled | `source_disabled` |
+| `spotify.playlists` without a Spotify connection; `spotify.playlists` or a Spotify `playlist.import` when Spotify just revoked the access | `spotify_not_connected` |
 | playlist unknown, private or empty; a Spotify editorial or algorithmic playlist (blocked for new Spotify apps) | `playlist_unavailable` |
 | protocol version | `incompatible_version` |
 | malformed or unknown message, invalid track key, both or neither of `url` and `track`, invalid `search` (unknown source, query empty after trimming, over 100 characters or with control characters) | `bad_request` |
@@ -186,8 +211,10 @@ Reply to a command that failed. `request_id` echoes the command's `request_id` (
 | `folder.to_queue` | `{"v":1,"type":"folder.to_queue","folder_id":1,"entry_id":5}` or without `entry_id` | folder owner |
 | `playlist.import` | `{"v":1,"type":"playlist.import","request_id":"p1","url":"https://www.deezer.com/fr/playlist/908622995"}` | any user, one at a time |
 | `playlist.import_cancel` | `{"v":1,"type":"playlist.import_cancel","job_id":"…"}` | job owner (`not_found` otherwise) |
+| `spotify.playlists` | `{"v":1,"type":"spotify.playlists","request_id":"sp1"}` | any user with a Spotify connection, one at a time |
+| `spotify.disconnect` | `{"v":1,"type":"spotify.disconnect"}` | yourself: deletes your link and the server's cached token |
 
-Success has no direct reply: the next `state` shows the result. Folder commands are answered by a `folders` message instead, `search` by `search_results`, `playlist.import` by `import_progress` (or an `error` if the playlist cannot be read), `playlist.import_cancel` by `import_done`. `queue.add`, `folder.add` and `search` can take up to 20 s, because yt-dlp (or Navidrome) runs then.
+Success has no direct reply: the next `state` shows the result. Folder commands are answered by a `folders` message instead, `search` by `search_results`, `playlist.import` by `import_progress` (or an `error` if the playlist cannot be read), `playlist.import_cancel` by `import_done`, `spotify.playlists` by `spotify_playlists`, `spotify.disconnect` by a `spotify` message. `queue.add`, `folder.add` and `search` can take up to 20 s, because yt-dlp (or Navidrome) runs then.
 
 ### Adding a track: `url` or `track`
 
@@ -208,7 +235,7 @@ Accepted links (anything else is `invalid_url`):
 |---|---|
 | YouTube (`yt`) | `https://{www.,m.,music.}youtube.com/playlist?list=<id>` or `…/watch?v=…&list=<id>`, with `<id>` = `[A-Za-z0-9_-]{2,64}`. Mixes (`list=RD…`) are refused: they are generated per viewer and have no finite list. |
 | Deezer (`dz`) | `https://www.deezer.com/[xx/]playlist/<digits>`. No `link.deezer.com` short links. |
-| Spotify (`sp`) | `https://open.spotify.com/[intl-xx/]playlist/<22 base62 chars>`; the query string is ignored. Needs the server's Spotify app credentials, otherwise `source_disabled`. |
+| Spotify (`sp`) | `https://open.spotify.com/[intl-xx/]playlist/<22 base62 chars>`; the query string is ignored. Needs the server's Spotify app credentials, otherwise `source_disabled`. When the user connected their Spotify account, the playlist is read with **their** token, so their private and collaborative playlists work; otherwise the app token (client credentials) only reads public playlists. |
 
 At most `TEUBBY_MAX_FOLDER_ITEMS` (200) tracks are imported: the first ones, with `truncated: true`. YouTube entries are saved straight from the playlist listing; deleted or private videos are reported unmatched. Their playability is checked at play time, like any track. Deezer and Spotify tracks are matched one by one:
 1. Navidrome: same title and primary artist, duration within 10 % or 5 s;
@@ -222,11 +249,14 @@ A track with no match is listed in `import_done.unmatched`; no random video is t
 | `type` | Example |
 |---|---|
 | `play` | `{"v":1,"type":"play","play_id":"9f2c…","source":"yt","source_id":"dQw4w9WgXcQ","start_s":0}` |
+| `play` (nd) | `{"v":1,"type":"play","play_id":"9f2c…","source":"nd","source_id":"2kU5YVK0cM1xgD6Ckzu1Xb","start_s":0,"gain_db":-3.5}` |
 | `stop` | `{"v":1,"type":"stop","play_id":"9f2c…"}` |
 | `reload` | `{"v":1,"type":"reload"}` |
 | `state` | same as the client `state`, with an empty `me` and `my_queue`; used only for the bar (owner, next name) |
 
 For `sc`, `source_id` is the numeric SoundCloud track id (widget URL `https://api.soundcloud.com/tracks/<id>`). For `nd`, `source_id` is the Navidrome song id: the player plays `/api/nd/stream/<source_id>` (same origin, player cookie) in an `<audio>` element.
+
+`gain_db` (number, dB, always between -20 and 0) is only present for `nd`: the player sets the `<audio>` volume to `10^(gain_db/20)`. It brings Navidrome files, often mastered louder, to YouTube's level (about -14 LUFS): ReplayGain 2 track gain + 4 dB (ReplayGain targets -18 LUFS), else album gain + 4 dB, else `TEUBBY_ND_DEFAULT_GAIN_DB` (-6), clamped to [-20, 0] (only ever attenuates). `yt` and `sc` have no `gain_db`.
 
 ## Player → server
 

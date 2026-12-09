@@ -20,6 +20,7 @@ type Deps struct {
 	Store       *store.Store
 	Sessions    *auth.Sessions
 	OIDC        *auth.OIDC
+	Spotify     *auth.SpotifyConnect // nil: the /auth/spotify/ routes are not mounted
 	PlayerLogin http.Handler
 	Hub         *ws.Hub
 }
@@ -36,6 +37,10 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("GET /auth/login", d.OIDC.Login)
 	mux.HandleFunc("GET /auth/callback", d.OIDC.Callback)
 	mux.HandleFunc("POST /auth/logout", d.Sessions.Logout)
+	if d.Spotify != nil {
+		mux.HandleFunc("GET /auth/spotify/login", d.Spotify.Login)
+		mux.HandleFunc("GET /auth/spotify/callback", d.Spotify.Callback)
+	}
 	mux.HandleFunc("GET /ws/client", d.Hub.ServeClient)
 	mux.HandleFunc("GET /ws/player", d.Hub.ServePlayer)
 	mux.Handle("GET /api/nd/stream/{id}", d.Sessions.RequirePlayer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { ndStream(w, r, d) })))

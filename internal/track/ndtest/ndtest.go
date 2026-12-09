@@ -20,9 +20,10 @@ const (
 
 // Songs known to the fake. "html1" has a cover that is not an image.
 var Songs = map[string]map[string]any{
-	"song1":   {"id": "song1", "title": "Song One", "artist": "Artist", "duration": 180, "coverArt": "mf-song1"},
+	"song1": {"id": "song1", "title": "Song One", "artist": "Artist", "duration": 180, "coverArt": "mf-song1",
+		"replayGain": map[string]any{"trackGain": -7.5, "albumGain": -9, "trackPeak": 0.98, "albumPeak": 1}},
 	"nocover": {"id": "nocover", "title": "No Cover", "artist": "Artist", "duration": 60},
-	"html1":   {"id": "html1", "title": "Bad Cover", "artist": "Artist", "duration": 60, "coverArt": "mf-html1"},
+	"html1":   {"id": "html1", "title": "Bad Cover", "artist": "Artist", "duration": 60, "coverArt": "mf-html1", "replayGain": map[string]any{"albumGain": -12}},
 }
 
 func reply(w http.ResponseWriter, body map[string]any) {

@@ -38,6 +38,7 @@ type PlayerOrder struct {
 	PlayID           string
 	Source, SourceID string
 	StartS           float64
+	GainDB           *float64 // nd only
 }
 
 // Hub delivers room output. Implementations must not block.

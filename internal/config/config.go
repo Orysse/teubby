@@ -40,6 +40,8 @@ type Config struct {
 	NavidromePassword   string
 	SpotifyClientID     string // empty: Spotify imports are disabled
 	SpotifyClientSecret string
+	TokenKey            string  // TEUBBY_TOKEN_KEY_FILE content; empty: per-user Spotify connect is disabled
+	NDDefaultGainDB     float64 // player gain of Navidrome songs without ReplayGain data
 }
 
 // Load reads the full server configuration. Any invalid value is an error.
@@ -119,6 +121,12 @@ func Load() (Config, error) {
 		errs = append(errs, err)
 	}
 	c.SpotifyClientID, c.SpotifyClientSecret = loadSpotify()
+	c.TokenKey = optionalFile("TEUBBY_TOKEN_KEY_FILE")
+	g, err := strconv.ParseFloat(get("TEUBBY_ND_DEFAULT_GAIN_DB", "-6", false), 64)
+	if err != nil || g < -20 || g > 0 {
+		errs = append(errs, errors.New("TEUBBY_ND_DEFAULT_GAIN_DB: must be a number between -20 and 0"))
+	}
+	c.NDDefaultGainDB = g
 	return c, errors.Join(errs...)
 }
 
@@ -204,13 +212,22 @@ func loadNavidrome() (base, user, password string, err error) {
 // with a client id and a non-empty secret file, and never fails startup.
 func loadSpotify() (id, secret string) {
 	id = os.Getenv("TEUBBY_SPOTIFY_CLIENT_ID")
-	f := os.Getenv("TEUBBY_SPOTIFY_CLIENT_SECRET_FILE")
-	if id == "" || f == "" {
-		return "", ""
-	}
-	b, err := os.ReadFile(f)
-	if secret = strings.TrimSpace(string(b)); err != nil || secret == "" {
+	if secret = optionalFile("TEUBBY_SPOTIFY_CLIENT_SECRET_FILE"); id == "" || secret == "" {
 		return "", ""
 	}
 	return id, secret
+}
+
+// optionalFile returns the trimmed content of the file named by env, or ""
+// when unset, unreadable or empty: never a startup error.
+func optionalFile(env string) string {
+	f := os.Getenv(env)
+	if f == "" {
+		return ""
+	}
+	b, err := os.ReadFile(f)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
 }

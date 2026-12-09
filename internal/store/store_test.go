@@ -315,11 +315,16 @@ func TestMigrate4KeepsReferences(t *testing.T) {
 	if rows, err := s.db.Query("PRAGMA foreign_key_check"); err != nil || rows.Next() {
 		t.Fatalf("foreign key violations after migration (%v)", err)
 	}
-	nd := Track{Key: "nd:x", Source: "nd", SourceID: "x", CanonicalURL: "u", Title: "N", DurationS: 1, CoverID: "mf-x"}
+	gain := -4.5
+	nd := Track{Key: "nd:x", Source: "nd", SourceID: "x", CanonicalURL: "u", Title: "N", DurationS: 1, CoverID: "mf-x", GainDB: &gain}
 	if err := s.UpsertTrack(ctx, nd); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.Track(ctx, "nd:x"); err != nil || got != nd {
+	got, err := s.Track(ctx, "nd:x")
+	if err != nil || got.GainDB == nil || *got.GainDB != gain {
 		t.Fatalf("%+v %v", got, err)
+	}
+	if got.GainDB = nd.GainDB; got != nd {
+		t.Fatalf("%+v", got)
 	}
 }

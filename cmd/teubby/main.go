@@ -134,6 +134,14 @@ func serve(ctx context.Context) error {
 	if hub.Import.SP == nil {
 		slog.Info("spotify import disabled")
 	}
+	if hub.SPLink = auth.NewSpotifyConnect(sess, hub.Import.SP, "https://accounts.spotify.com"); hub.SPLink == nil {
+		slog.Info("spotify connect disabled (needs the Spotify app and TEUBBY_TOKEN_KEY_FILE)")
+	} else {
+		hub.SPLink.OnChange = hub.SpotifyChanged
+	}
+	if hub.ND != nil {
+		hub.ND.DefaultGainDB = cfg.NDDefaultGainDB
+	}
 	sess.OnLogout = hub.CloseSession
 	rm, err := room.New(ctx, cfg, st, hub, room.RealClock)
 	if err != nil {
@@ -145,7 +153,7 @@ func serve(ctx context.Context) error {
 		Addr:              cfg.ListenAddr,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second, // no ReadTimeout: it would hit hijacked WebSockets
-		Handler: httpapi.New(httpapi.Deps{Cfg: cfg, Store: st, Sessions: sess, OIDC: oidc, Hub: hub,
+		Handler: httpapi.New(httpapi.Deps{Cfg: cfg, Store: st, Sessions: sess, OIDC: oidc, Hub: hub, Spotify: hub.SPLink,
 			PlayerLogin: &auth.PlayerLogin{Sessions: sess, Limiter: auth.NewLimiter(), Trusted: cfg.TrustedProxies}}),
 	}
 

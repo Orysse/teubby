@@ -112,7 +112,7 @@ func TestYouTubePlaylist(t *testing.T) {
 		t.Errorf("gone: %v", err)
 	}
 	im := &Importer{YT: r}
-	if p, err := im.Fetch(context.Background(), PlaylistRef{"yt", "PLgoodlist", "https://www.youtube.com/playlist?list=PLgoodlist"}, 3); err != nil || len(p.Entries) != 3 || !p.Truncated {
+	if p, err := im.Fetch(context.Background(), PlaylistRef{"yt", "PLgoodlist", "https://www.youtube.com/playlist?list=PLgoodlist"}, 3, nil); err != nil || len(p.Entries) != 3 || !p.Truncated {
 		t.Errorf("truncation: %d %v %v", len(p.Entries), p.Truncated, err)
 	}
 }
@@ -160,7 +160,7 @@ func TestDeezerPlaylist(t *testing.T) {
 		t.Errorf("quota: %v", err)
 	}
 	// limit 1: one page is enough to know there are more
-	if p, err := (&Importer{DZ: d}).Fetch(context.Background(), PlaylistRef{Source: "dz", ID: "1"}, 1); err != nil || len(p.Entries) != 1 || !p.Truncated {
+	if p, err := (&Importer{DZ: d}).Fetch(context.Background(), PlaylistRef{Source: "dz", ID: "1"}, 1, nil); err != nil || len(p.Entries) != 1 || !p.Truncated {
 		t.Errorf("%+v %v", p, err)
 	}
 }
@@ -215,7 +215,7 @@ func TestSpotifyPlaylist(t *testing.T) {
 	var tokens atomic.Int32
 	srv := fakeSpotify(t, &tokens)
 	s := NewSpotify("cid", "csecret", srv.URL, srv.URL)
-	p, err := s.Playlist(context.Background(), "good", 200)
+	p, err := s.Playlist(context.Background(), "good", 200, nil)
 	if err != nil || p.Name != "Sp list" || len(p.Entries) != 2 {
 		t.Fatalf("%+v %v", p, err)
 	}
@@ -223,7 +223,7 @@ func TestSpotifyPlaylist(t *testing.T) {
 		t.Errorf("%+v", e)
 	}
 	for _, id := range []string{"blocked", "editorial"} {
-		if _, err := s.Playlist(context.Background(), id, 200); !errors.Is(err, ErrPlaylistUnavailable) {
+		if _, err := s.Playlist(context.Background(), id, 200, nil); !errors.Is(err, ErrPlaylistUnavailable) {
 			t.Errorf("%s: %v", id, err)
 		}
 	}
@@ -231,14 +231,14 @@ func TestSpotifyPlaylist(t *testing.T) {
 		t.Errorf("token fetched %d times, want cached", n)
 	}
 	if bad := NewSpotify("cid", "wrong", srv.URL, srv.URL); bad != nil {
-		if _, err := bad.Playlist(context.Background(), "good", 200); !errors.Is(err, ErrResolverBroken) {
+		if _, err := bad.Playlist(context.Background(), "good", 200, nil); !errors.Is(err, ErrResolverBroken) {
 			t.Errorf("bad secret: %v", err)
 		}
 	}
 	if NewSpotify("", "x", srv.URL, srv.URL) != nil {
 		t.Error("spotify enabled without a client id")
 	}
-	if _, err := (&Importer{}).Fetch(context.Background(), PlaylistRef{Source: "sp", ID: "good"}, 10); !errors.Is(err, ErrSourceDisabled) {
+	if _, err := (&Importer{}).Fetch(context.Background(), PlaylistRef{Source: "sp", ID: "good"}, 10, nil); !errors.Is(err, ErrSourceDisabled) {
 		t.Errorf("disabled: %v", err)
 	}
 }

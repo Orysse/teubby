@@ -73,6 +73,8 @@ The room PC stays on NixOS:
 | `TEUBBY_NAVIDROME_PASSWORD_FILE` | empty | file containing that account's password |
 | `TEUBBY_SPOTIFY_CLIENT_ID` | empty | Spotify app client id for playlist imports (client credentials) |
 | `TEUBBY_SPOTIFY_CLIENT_SECRET_FILE` | empty | file containing the app secret. Spotify imports are enabled only with a client id **and** a non-empty readable file; otherwise the server starts anyway, logs `spotify import disabled` and answers `source_disabled` |
+| `TEUBBY_TOKEN_KEY_FILE` | empty | file containing a random secret (e.g. `openssl rand -base64 32`); the key that encrypts users' Spotify refresh tokens is its SHA-256 (AES-256-GCM). Spotify connect (private playlists) is enabled only with the Spotify app **and** a non-empty readable key file; otherwise the server starts anyway, logs `spotify connect disabled` and answers `source_disabled`. Changing the secret makes the stored tokens unreadable: those links are dropped and their users must reconnect |
+| `TEUBBY_ND_DEFAULT_GAIN_DB` | `-6` | player gain (dB, -20 to 0) of Navidrome songs without ReplayGain tags, see [Loudness](#loudness) |
 
 ## Playlist import
 
@@ -87,6 +89,25 @@ A user pastes a YouTube, Deezer or Spotify playlist link; the server fills a new
   3. YouTube search (`ytsearch5:`): the first result within the duration tolerance, live / cover / karaoke / remix / sped up / 8D / 1 hour / loop versions last unless the source title says so. No result within tolerance: the track is reported unmatched.
 - **Outbound hosts** (for network policies): `api.deezer.com`, `accounts.spotify.com`, `api.spotify.com`, `musicbrainz.org`, plus YouTube through yt-dlp.
 - **Spotify**: editorial and algorithmic playlists (made by Spotify) cannot be read by new apps and give `playlist_unavailable`.
+- **Private Spotify playlists**: a user who connected their Spotify account (`/auth/spotify/login`, see below) imports with their own token, so their private and collaborative playlists work too; everyone else goes through the app token, which only reads public playlists.
+
+### Spotify app setup
+
+1. In the [Spotify developer dashboard](https://developer.spotify.com/dashboard), open the app (the one whose client id and secret are configured) and add the redirect URI `https://<host>/auth/spotify/callback` under *Settings*, exactly as `TEUBBY_PUBLIC_ORIGIN` + `/auth/spotify/callback`.
+2. Mount a random secret as a file and point `TEUBBY_TOKEN_KEY_FILE` at it (back it up with the database: without it the stored tokens are useless).
+3. In development mode an app serves at most 25 users, and each must be added by hand under *User Management* with the email of their Spotify account. Others get an error from Spotify when they connect (`/?spotify=error`). Client-credentials imports of public playlists are not affected.
+
+Tokens: the refresh token is stored encrypted (AES-256-GCM, one random nonce per write, the user's `sub` as associated data); access tokens stay in memory. "Disconnect" deletes the stored token, but Spotify has no API to revoke a grant: users remove the app at <https://www.spotify.com/account/apps/>. If Spotify refuses a refresh token (`invalid_grant`), the link is deleted and the user gets a `spotify_disconnected` notice.
+
+## Loudness
+
+Navidrome files are usually louder than YouTube, which normalizes to about -14 LUFS. The player gets a `gain_db` with every Navidrome `play` and lowers the `<audio>` volume by that much:
+
+- the song's ReplayGain 2 track gain + 4 dB (ReplayGain targets -18 LUFS, so +4 dB lines it up with -14), else its album gain + 4 dB;
+- without ReplayGain tags, `TEUBBY_ND_DEFAULT_GAIN_DB` (-6);
+- clamped to [-20, 0]: the volume is only ever lowered.
+
+The gain is read from Navidrome (OpenSubsonic `replayGain`) when a song is added and stored with the track. YouTube and SoundCloud tracks get no gain. Tag your library with a ReplayGain 2 scanner (e.g. `rsgain`) for the best result.
 
 ## "The music stopped"
 

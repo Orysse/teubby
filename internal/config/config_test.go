@@ -146,3 +146,25 @@ func TestSpotifyOptional(t *testing.T) {
 		}
 	}
 }
+
+func TestTokenKeyAndGain(t *testing.T) {
+	setRequired(t)
+	key := filepath.Join(t.TempDir(), "key")
+	os.WriteFile(key, []byte("k3y\n"), 0o600)
+	t.Setenv("TEUBBY_TOKEN_KEY_FILE", key)
+	t.Setenv("TEUBBY_ND_DEFAULT_GAIN_DB", "-4.5")
+	if c, err := Load(); err != nil || c.TokenKey != "k3y" || c.NDDefaultGainDB != -4.5 {
+		t.Fatalf("%q %v %v", c.TokenKey, c.NDDefaultGainDB, err)
+	}
+	t.Setenv("TEUBBY_TOKEN_KEY_FILE", key+".missing") // never a startup error
+	t.Setenv("TEUBBY_ND_DEFAULT_GAIN_DB", "")
+	if c, err := Load(); err != nil || c.TokenKey != "" || c.NDDefaultGainDB != -6 {
+		t.Fatalf("%q %v %v", c.TokenKey, c.NDDefaultGainDB, err)
+	}
+	for _, bad := range []string{"3", "-21", "loud"} {
+		t.Setenv("TEUBBY_ND_DEFAULT_GAIN_DB", bad)
+		if _, err := Load(); err == nil {
+			t.Errorf("%s accepted", bad)
+		}
+	}
+}

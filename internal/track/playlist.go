@@ -231,8 +231,16 @@ func orBroken(err error) error {
 	return ErrResolverBroken
 }
 
-func (s *Spotify) get(ctx context.Context, u string, out any) error {
-	tok, err := s.bearer(ctx)
+// TokenFunc returns a bearer token (a user's Spotify access token).
+type TokenFunc func(context.Context) (string, error)
+
+// get sends GET u with tok, or with the app token when tok is nil.
+func (s *Spotify) get(ctx context.Context, u string, out any, tok TokenFunc) error {
+	app := tok == nil
+	if app {
+		tok = s.bearer
+	}
+	bearer, err := tok(ctx)
 	if err != nil {
 		return err
 	}
@@ -240,14 +248,14 @@ func (s *Spotify) get(ctx context.Context, u string, out any) error {
 	if err != nil {
 		return ErrResolverBroken
 	}
-	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Authorization", "Bearer "+bearer)
 	status, err := doJSON(s.client, req, out)
 	switch {
 	case err != nil:
 		return err
 	case status == http.StatusNotFound || status == http.StatusForbidden:
 		return ErrPlaylistUnavailable // editorial and algorithmic playlists are blocked for new apps
-	case status == http.StatusUnauthorized:
+	case status == http.StatusUnauthorized && app:
 		s.mu.Lock()
 		s.token = ""
 		s.mu.Unlock()
@@ -261,14 +269,13 @@ func (s *Spotify) get(ctx context.Context, u string, out any) error {
 const spFields = "items(track(name,artists(name),duration_ms,external_ids(isrc),is_local,type)),next"
 
 // Playlist returns the name and up to limit+1 tracks; local files and episodes are skipped.
-func (s *Spotify) Playlist(ctx context.Context, id string, limit int) (Playlist, error) {
+func (s *Spotify) Playlist(ctx context.Context, id string, limit int, tok TokenFunc) (Playlist, error) {
 	var head struct {
 		Name string `json:"name"`
 	}
-	if err := s.get(ctx, s.api+"/v1/playlists/"+id+"?fields=name", &head); err != nil {
+	if err := s.get(ctx, s.api+"/v1/playlists/"+id+"?fields=name", &head, tok); err != nil {
 		return Playlist{}, err
 	}
-	api, _ := url.Parse(s.api)
 	p := Playlist{Name: head.Name}
 	next := s.api + "/v1/playlists/" + id + "/tracks?" + url.Values{"fields": {spFields}, "limit": {"100"}}.Encode()
 	for next != "" && len(p.Entries) <= limit {
@@ -289,7 +296,7 @@ func (s *Spotify) Playlist(ctx context.Context, id string, limit int) (Playlist,
 			} `json:"items"`
 			Next string `json:"next"`
 		}
-		if err := s.get(ctx, next, &page); err != nil {
+		if err := s.get(ctx, next, &page, tok); err != nil {
 			return Playlist{}, err
 		}
 		for _, it := range page.Items {
@@ -303,13 +310,92 @@ func (s *Spotify) Playlist(ctx context.Context, id string, limit int) (Playlist,
 			}
 			p.Entries = append(p.Entries, e)
 		}
-		next = page.Next
-		if u, err := url.Parse(next); next != "" && (err != nil || u.Scheme != api.Scheme || u.Host != api.Host) {
-			slog.Warn("spotify: next link leaves the API host, stopping")
+		if next = page.Next; !s.sameHost(next) {
 			break
 		}
 	}
 	return p, nil
+}
+
+// sameHost reports whether a "next" link is non-empty and stays on the API
+// host: the bearer token must not be sent anywhere else.
+func (s *Spotify) sameHost(next string) bool {
+	if next == "" {
+		return false
+	}
+	api, _ := url.Parse(s.api)
+	if u, err := url.Parse(next); err != nil || u.Scheme != api.Scheme || u.Host != api.Host {
+		slog.Warn("spotify: next link leaves the API host, stopping")
+		return false
+	}
+	return true
+}
+
+// Me returns the Spotify user id and display name of an access token.
+func (s *Spotify) Me(ctx context.Context, tok TokenFunc) (id, name string, err error) {
+	var me struct {
+		ID          string `json:"id"`
+		DisplayName string `json:"display_name"`
+	}
+	if err := s.get(ctx, s.api+"/v1/me", &me, tok); err != nil {
+		return "", "", err
+	}
+	if me.ID == "" {
+		return "", "", ErrResolverBroken
+	}
+	return me.ID, me.DisplayName, nil
+}
+
+type SpotifyPlaylist struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Owner  string `json:"owner"`
+	Tracks int    `json:"tracks"`
+	Public bool   `json:"public"`
+}
+
+// MyPlaylists lists the user's own, followed and collaborative playlists
+// (GET /v1/me/playlists), at most limit; entries without a valid id are skipped.
+func (s *Spotify) MyPlaylists(ctx context.Context, tok TokenFunc, limit int) ([]SpotifyPlaylist, error) {
+	out := []SpotifyPlaylist{}
+	next := s.api + "/v1/me/playlists?limit=50"
+	for next != "" && len(out) < limit {
+		var page struct {
+			Items []*struct {
+				ID    string `json:"id"`
+				Name  string `json:"name"`
+				Owner struct {
+					ID          string `json:"id"`
+					DisplayName string `json:"display_name"`
+				} `json:"owner"`
+				Tracks struct {
+					Total int `json:"total"`
+				} `json:"tracks"`
+				Items struct { // newer name of "tracks" in the Web API
+					Total int `json:"total"`
+				} `json:"items"`
+				Public *bool `json:"public"`
+			} `json:"items"`
+			Next string `json:"next"`
+		}
+		if err := s.get(ctx, next, &page, tok); err != nil {
+			return nil, err
+		}
+		for _, p := range page.Items {
+			if p == nil || !spID.MatchString(p.ID) || len(out) >= limit {
+				continue
+			}
+			owner := p.Owner.DisplayName
+			if owner == "" {
+				owner = p.Owner.ID
+			}
+			out = append(out, SpotifyPlaylist{p.ID, p.Name, owner, max(p.Tracks.Total, p.Items.Total, 0), p.Public != nil && *p.Public})
+		}
+		if next = page.Next; !s.sameHost(next) {
+			break
+		}
+	}
+	return out, nil
 }
 
 // --- MusicBrainz (ISRC -> YouTube link) ---

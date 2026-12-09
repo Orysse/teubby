@@ -339,7 +339,7 @@ func TestPlayerGetsPlay(t *testing.T) {
 	send(t, p, `{"v":1,"type":"hello","status":"idle"}`)
 	send(t, c, `{"v":1,"type":"queue.add","request_id":"r","url":"https://youtu.be/dQw4w9WgXcQ"}`)
 	m := readType(t, p, "play")
-	if m["source"] != "yt" || m["source_id"] != "dQw4w9WgXcQ" || len(m["play_id"].(string)) != 32 {
+	if m["source"] != "yt" || m["source_id"] != "dQw4w9WgXcQ" || len(m["play_id"].(string)) != 32 || m["gain_db"] != nil {
 		t.Fatalf("play %v", m)
 	}
 	send(t, p, `{"v":1,"type":"failed","play_id":"`+m["play_id"].(string)+`","code":150}`)
@@ -577,10 +577,24 @@ func TestPlayerGetsNDPlay(t *testing.T) {
 	readType(t, c, "state")
 	send(t, p, `{"v":1,"type":"hello","status":"idle"}`)
 	send(t, c, `{"v":1,"type":"queue.add","request_id":"r","track":"nd:song1"}`)
-	if m := readType(t, p, "play"); m["source"] != "nd" || m["source_id"] != "song1" {
+	if m := readType(t, p, "play"); m["source"] != "nd" || m["source_id"] != "song1" || m["gain_db"] != -3.5 {
 		t.Fatalf("play %v", m)
 	}
 	if src, id := e.hub.Playing(); src != "nd" || id != "song1" {
 		t.Fatalf("playing %s %s", src, id)
+	}
+}
+
+func TestSpotifyDisabled(t *testing.T) {
+	e := newEnv(t)
+	c := e.mustDial(t, "/ws/client", e.userCookie(t, "alice"))
+	if m := readType(t, c, "spotify"); m["enabled"] != false || m["connected"] != false || m["name"] != "" {
+		t.Fatalf("%v", m)
+	}
+	for _, typ := range []string{"spotify.playlists", "spotify.disconnect"} {
+		send(t, c, `{"v":1,"type":"`+typ+`","request_id":"s"}`)
+		if m := readType(t, c, "error"); m["code"] != "source_disabled" || m["request_id"] != "s" {
+			t.Fatalf("%s: %v", typ, m)
+		}
 	}
 }

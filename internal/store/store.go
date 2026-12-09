@@ -56,16 +56,17 @@ type Player struct {
 }
 
 type Track struct {
-	Key          string `json:"key"`
-	Source       string `json:"source"`
-	SourceID     string `json:"source_id"`
-	CanonicalURL string `json:"canonical_url"`
-	Title        string `json:"title"`
-	Uploader     string `json:"uploader"`
-	DurationS    int    `json:"duration_s"`
-	ThumbnailURL string `json:"thumbnail_url"`
-	FetchedAt    int64  `json:"fetched_at"`
-	CoverID      string `json:"-"` // Navidrome coverArt id, nd only
+	Key          string   `json:"key"`
+	Source       string   `json:"source"`
+	SourceID     string   `json:"source_id"`
+	CanonicalURL string   `json:"canonical_url"`
+	Title        string   `json:"title"`
+	Uploader     string   `json:"uploader"`
+	DurationS    int      `json:"duration_s"`
+	ThumbnailURL string   `json:"thumbnail_url"`
+	FetchedAt    int64    `json:"fetched_at"`
+	CoverID      string   `json:"-"`                 // Navidrome coverArt id, nd only
+	GainDB       *float64 `json:"gain_db,omitempty"` // player volume correction, nd only
 }
 
 type QueueItem struct {
@@ -276,20 +277,20 @@ func (s *Store) ListPlayers(ctx context.Context) ([]Player, error) {
 // --- tracks ---
 
 func (s *Store) UpsertTrack(ctx context.Context, t Track) error {
-	_, err := s.q.ExecContext(ctx, `INSERT INTO tracks (key, source, source_id, canonical_url, title, uploader, duration_s, thumbnail_url, fetched_at, cover_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err := s.q.ExecContext(ctx, `INSERT INTO tracks (key, source, source_id, canonical_url, title, uploader, duration_s, thumbnail_url, fetched_at, cover_id, gain_db)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (key) DO UPDATE SET canonical_url = excluded.canonical_url, title = excluded.title,
 			uploader = excluded.uploader, duration_s = excluded.duration_s, thumbnail_url = excluded.thumbnail_url,
-			fetched_at = excluded.fetched_at, cover_id = excluded.cover_id`,
-		t.Key, t.Source, t.SourceID, t.CanonicalURL, t.Title, t.Uploader, t.DurationS, t.ThumbnailURL, t.FetchedAt, t.CoverID)
+			fetched_at = excluded.fetched_at, cover_id = excluded.cover_id, gain_db = excluded.gain_db`,
+		t.Key, t.Source, t.SourceID, t.CanonicalURL, t.Title, t.Uploader, t.DurationS, t.ThumbnailURL, t.FetchedAt, t.CoverID, t.GainDB)
 	return err
 }
 
-const trackCols = `t.key, t.source, t.source_id, t.canonical_url, t.title, COALESCE(t.uploader, ''), t.duration_s, COALESCE(t.thumbnail_url, ''), t.fetched_at, COALESCE(t.cover_id, '')`
+const trackCols = `t.key, t.source, t.source_id, t.canonical_url, t.title, COALESCE(t.uploader, ''), t.duration_s, COALESCE(t.thumbnail_url, ''), t.fetched_at, COALESCE(t.cover_id, ''), t.gain_db`
 
 func scanTrack(sc interface{ Scan(...any) error }, extra ...any) (Track, error) {
 	var t Track
-	err := sc.Scan(append(extra, &t.Key, &t.Source, &t.SourceID, &t.CanonicalURL, &t.Title, &t.Uploader, &t.DurationS, &t.ThumbnailURL, &t.FetchedAt, &t.CoverID)...)
+	err := sc.Scan(append(extra, &t.Key, &t.Source, &t.SourceID, &t.CanonicalURL, &t.Title, &t.Uploader, &t.DurationS, &t.ThumbnailURL, &t.FetchedAt, &t.CoverID, &t.GainDB)...)
 	return t, err
 }
 

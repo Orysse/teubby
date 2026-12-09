@@ -61,3 +61,38 @@ func TestNavidromeLimits(t *testing.T) {
 		t.Fatalf("huge: %v", err)
 	}
 }
+
+func TestNavidromeGain(t *testing.T) {
+	f := func(v float64) *float64 { return &v }
+	type rg = struct {
+		TrackGain *float64 `json:"trackGain"`
+		AlbumGain *float64 `json:"albumGain"`
+	}
+	for name, c := range map[string]struct {
+		rg   *rg
+		want float64
+	}{
+		"track gain":          {&rg{f(-9), f(-11)}, -5},
+		"album fallback":      {&rg{nil, f(-11)}, -7},
+		"absent":              {nil, -6},
+		"empty object":        {&rg{}, -6},
+		"clamp: never louder": {&rg{f(-1), nil}, 0},
+		"clamp: -20 floor":    {&rg{f(-30), nil}, -20},
+	} {
+		if g := (ndSong{ReplayGain: c.rg}).gainDB(-6); *g != c.want {
+			t.Errorf("%s: %v, want %v", name, *g, c.want)
+		}
+	}
+	// End to end through getSong and search3; the default is configurable.
+	n := NewNavidrome(ndtest.New(t).URL, ndtest.User, ndtest.Password)
+	n.DefaultGainDB = -3
+	ctx := context.Background()
+	for id, want := range map[string]float64{"song1": -3.5, "html1": -8, "nocover": -3} {
+		if tr, err := n.Song(ctx, id); err != nil || tr.GainDB == nil || *tr.GainDB != want {
+			t.Errorf("%s: %+v %v", id, tr.GainDB, err)
+		}
+	}
+	if res, err := n.Search(ctx, "song"); err != nil || *res[0].GainDB != -3.5 || *res[1].GainDB != -3 {
+		t.Errorf("search: %v", err)
+	}
+}
