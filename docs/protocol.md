@@ -1,0 +1,179 @@
+# Teubby protocol (v1)
+
+This is the contract between the Go server (teubby-back) and the front (teubby-front: client page and player page).
+The WebSocket source of truth is `internal/ws/protocol.go`; the HTTP routes are in `internal/httpapi/routes.go`.
+
+## HTTP routes and who serves them
+
+Both images share one public host; the gateway routes by path.
+
+| Method | Path | Served by | Behaviour |
+|---|---|---|---|
+| GET | `/` | front | client page (`index.html`) |
+| GET | `/player` | front | player page |
+| GET | `/player/login` | front | player login form |
+| GET | `/static/…` | front | JS, CSS, fonts |
+| GET | `/api/session` | back | see below |
+| GET | `/api/prelogin` | back | see below |
+| POST | `/player/login` | back | form `csrf`, `token`; double-submit check against the `teubby_csrf_pre` cookie; 303 to `/player` with the `teubby_player` cookie, 403 on bad CSRF, 401 on bad token, 429 when rate-limited |
+| GET | `/auth/login`, `/auth/callback` | back | OIDC code flow; the callback redirects to `/` |
+| POST | `/auth/logout` | back | form field `csrf` = the user session's token; 303 to `/`, 403 on bad CSRF |
+| GET | `/ws/client`, `/ws/player` | back | WebSockets, below |
+| GET | `/healthz` | back | JSON health, 503 if the DB is down |
+
+All back responses carry `X-Content-Type-Options: nosniff`, `Referrer-Policy`, HSTS and a deny-all CSP. The JSON endpoints send `Cache-Control: no-store`.
+
+### `GET /api/session`
+
+Tells a page which session the browser holds (cookies only, `credentials: 'same-origin'`). A user session wins when both cookies are present.
+
+| Session | Status | Body |
+|---|---|---|
+| user (`teubby_session`) | 200 | `{"kind":"user","csrf":"<token>"}`: the per-session token, to put in the logout form's `csrf` field |
+| player (`teubby_player`) | 200 | `{"kind":"player"}` |
+| none, expired or revoked | 401 | `{"error":"unauthorized"}` |
+| database error | 503 | `{"error":"unavailable"}` (not a logout: retry) |
+
+The client page goes to `/auth/login` unless it gets `kind: "user"`. The player page goes to `/player/login` on 401.
+
+### `GET /api/prelogin`
+
+Sets the pre-login CSRF cookie `teubby_csrf_pre` (random, HttpOnly, Secure, SameSite=Strict, Path=/player/login, 10 min) and returns the same value as `{"csrf":"<token>"}`. The player login page puts it in the form's hidden `csrf` field before submitting to `POST /player/login`.
+
+## WebSocket connection
+
+| Route | Page | Session |
+|---|---|---|
+| `/ws/client` | client (`GET /`) | user cookie `teubby_session` |
+| `/ws/player` | player (`GET /player`) | player cookie `teubby_player` |
+
+Opening checks, in this order:
+1. a valid session of the right kind, otherwise HTTP 401;
+2. an `Origin` header exactly equal to the public origin, otherwise HTTP 403.
+
+Every message is a JSON text frame `{"v":1,"type":"...", ...}`.
+- Unknown fields, unknown types or a type sent on the wrong socket get an `error` with code `bad_request`.
+- Any `v` other than 1 gets an `error` with code `incompatible_version`, then the socket closes. The page must reload.
+- Messages are limited to 16 KiB and 10 per second per connection.
+- The server pings every 20 s and drops a connection that does not answer within 40 s.
+
+Times: `server_time` and `position_at` are Unix **milliseconds** from the server clock. `position_s` and `start_s` are seconds (float).
+
+### Close codes
+
+| Code | Meaning | Page behaviour |
+|---|---|---|
+| 1001 | server shutdown | reconnect |
+| 1008 | rate limit, or `incompatible_version` | reconnect (reload the page on `incompatible_version`) |
+| 1009 | message larger than 16 KiB | reconnect |
+| 4001 | `replaced`: another player connected | player: **do not reconnect**, show "remplacé" |
+| 4003 | `revoked`: session deleted, expired, revoked or logged out | **do not reconnect**; client: go to `/auth/login` |
+| other (1006, …) | network loss, slow consumer | reconnect after 1 to 30 s with jitter |
+
+## Server → client
+
+### `state`
+Sent on connection and after every change. Always render the last `state` received on the current connection.
+```json
+{"v":1,"type":"state","server_time":1765300000123,
+ "me":{"sub":"alice","name":"Alice","is_admin":false,"in_rotation":true},
+ "now":{"play_id":"9f2c…32 hex","owner":{"sub":"bob","name":"Bob"},"position_s":42.5,"position_at":1765299998000,
+        "track":{"source":"yt","source_id":"dQw4w9WgXcQ","title":"…","uploader":"…","duration_s":213,
+                 "thumbnail_url":"https://i.ytimg.com/…","url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ"}},
+ "rotation":[{"sub":"chloe","name":"Chloé","queue_len":2},{"sub":"alice","name":"Alice","queue_len":1}],
+ "my_queue":[{"item_id":12,"track":{"source":"yt","source_id":"…","title":"…","uploader":"…","duration_s":180,"thumbnail_url":"","url":"…"}}],
+ "vote":{"count":1,"threshold":4,"voters":["Chloé"],"i_voted":false},
+ "room":{"paused":false,"player_online":true,"player_stalled":false}}
+```
+- `now` is `null` when nothing plays. `rotation` is in play order: the first entry is served next.
+- "dans N morceaux": count the members before you in `rotation`, plus 1 if `now` is not yours.
+- `me.grace_remaining_s` only appears while the server counts you as disconnected.
+- `vote.voters` holds display names.
+- Mirror position: `now.position_s + (server_time − now.position_at)/1000`. Correct for the gap between your clock and `server_time` when you receive the message, and seek again when you drift by more than 2 s.
+
+### `notice`
+```json
+{"v":1,"type":"notice","level":"warn","code":"queue_cleared","message":"ta file a été vidée"}
+```
+`level`: `info`, `warn` or `error`. Codes: `track_failed` (to the owner), `queue_cleared` (to the person; delivered at the next connection if they were away), `player_stalled` and `breaker_tripped` (connected admins), `long_track` (the sender, after adding a track over 10 min).
+
+### `error`
+Reply to a command that failed. `request_id` echoes the command's `request_id` (empty if there was none).
+```json
+{"v":1,"type":"error","request_id":"r-17","code":"queue_full","message":"ta file est pleine"}
+```
+
+| Cause | `code` |
+|---|---|
+| URL outside the allowlist | `invalid_url` |
+| live or premiere | `live_not_allowed` |
+| embedding forbidden | `not_embeddable` |
+| no duration, video unavailable | `unavailable` |
+| SoundCloud preview only | `preview_only` |
+| yt-dlp timeout or broken | `resolver_unavailable` |
+| queue limit (30) | `queue_full` |
+| unknown item or stale `play_id` | `not_found` |
+| missing rights | `forbidden` |
+| vote impossible (owner, too few people present) | `vote_not_allowed` |
+| server busy, or a `queue.add` already running on this socket | `busy` |
+| protocol version | `incompatible_version` |
+| malformed or unknown message | `bad_request` |
+| database write failed | `internal_error` |
+
+## Client → server
+
+`request_id` is a free string chosen by the page. It is required on `queue.add` and `queue.remove` and optional elsewhere.
+
+| `type` | Example | Rights |
+|---|---|---|
+| `queue.add` | `{"v":1,"type":"queue.add","request_id":"r1","url":"https://youtu.be/dQw4w9WgXcQ"}` | any user |
+| `queue.remove` | `{"v":1,"type":"queue.remove","request_id":"r2","item_id":12}` | item owner or admin |
+| `vote.skip` | `{"v":1,"type":"vote.skip","play_id":"9f2c…"}` | present, not the track owner |
+| `vote.unskip` | `{"v":1,"type":"vote.unskip","play_id":"9f2c…"}` | voter |
+| `skip` | `{"v":1,"type":"skip","play_id":"9f2c…"}` | track owner or admin |
+| `leave` | `{"v":1,"type":"leave"}` | yourself: leaves the rotation, deletes your queue |
+| `admin.pause` | `{"v":1,"type":"admin.pause"}` | admin |
+| `admin.resume` | `{"v":1,"type":"admin.resume"}` | admin (also resets the failure breaker) |
+| `admin.clear_queue` | `{"v":1,"type":"admin.clear_queue","user_sub":"bob"}` | admin |
+
+Success has no direct reply: the next `state` shows the result. `queue.add` can take up to 20 s, because yt-dlp runs then.
+
+## Server → player
+
+| `type` | Example |
+|---|---|
+| `play` | `{"v":1,"type":"play","play_id":"9f2c…","source":"yt","source_id":"dQw4w9WgXcQ","start_s":0}` |
+| `stop` | `{"v":1,"type":"stop","play_id":"9f2c…"}` |
+| `reload` | `{"v":1,"type":"reload"}` |
+| `state` | same as the client `state`, with an empty `me` and `my_queue`; used only for the bar (owner, next name) |
+
+For `sc`, `source_id` is the numeric SoundCloud track id (widget URL `https://api.soundcloud.com/tracks/<id>`).
+
+## Player → server
+
+| `type` | Example | When |
+|---|---|---|
+| `hello` | `{"v":1,"type":"hello","play_id":"9f2c…","status":"playing","position_s":61}` | on every connection; `play_id` and `position_s` are optional, `status` is `playing`, `ended` or `idle` |
+| `started` | `{"v":1,"type":"started","play_id":"9f2c…"}` | when the iframe starts playing |
+| `progress` | `{"v":1,"type":"progress","play_id":"9f2c…","position_s":65.2}` | every 5 s while playing |
+| `ended` | `{"v":1,"type":"ended","play_id":"9f2c…"}` | end of track |
+| `failed` | `{"v":1,"type":"failed","play_id":"9f2c…","code":150}` | iframe error: YouTube number (2, 5, 100, 101, 150, 153) or `"sc_error"` |
+
+Messages carrying a `play_id` other than the current play's are ignored, and so is anything sent by a replaced player.
+
+### Reconciliation on `hello`
+
+| Player reports | Server action |
+|---|---|
+| same `play_id` as the current play, `playing` | nothing |
+| same `play_id`, `ended` | closes the play (`eof`), sends the next `play` |
+| anything else while a track is current (reloaded or crashed tab, missing or stale `play_id`) | `play` of the current track with `start_s` = last `progress` position |
+| anything else, nothing current | `play` of the next track if a queue is not empty, otherwise nothing |
+
+### Server-side timers
+- No `started` within 45 s of `play` (`TEUBBY_START_TIMEOUT`): `stop`, the item returns to the head of its owner's queue, and the next `play` is sent.
+- No `progress` for 30 s while playing (`TEUBBY_STALL_TIMEOUT`): `room.player_stalled` becomes true and admins get a notice. Nothing is restarted.
+- At the end of a track, if more than 4 h have passed since the last `hello` (`TEUBBY_PLAYER_RELOAD`), the server sends `reload` instead of the next `play`.
+
+### Player page rules
+State machine `idle → loading → playing → ended | idle`, with `stop` accepted at any time. The page never moves to the next track on its own, and it keeps playing if the WebSocket drops. It does not reconnect after 4001 or 4003. No inline script or style (CSP).

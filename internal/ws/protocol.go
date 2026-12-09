@@ -1,0 +1,230 @@
+// Package ws implements the WebSocket protocol between the server, the
+// clients and the player. See docs/protocol.md.
+package ws
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+)
+
+const ProtocolVersion = 1
+
+var (
+	ErrVersion    = errors.New("incompatible version")
+	ErrBadMessage = errors.New("bad message")
+)
+
+type Header struct {
+	V    int    `json:"v"`
+	Type string `json:"type"`
+}
+
+func hdr(t string) Header { return Header{ProtocolVersion, t} }
+
+// --- server -> client ---
+
+type TrackView struct {
+	Source       string `json:"source"`
+	SourceID     string `json:"source_id"`
+	Title        string `json:"title"`
+	Uploader     string `json:"uploader"`
+	DurationS    int    `json:"duration_s"`
+	ThumbnailURL string `json:"thumbnail_url"`
+	URL          string `json:"url"`
+}
+
+type Person struct {
+	Sub  string `json:"sub"`
+	Name string `json:"name"`
+}
+
+type MeView struct {
+	Sub             string `json:"sub"`
+	Name            string `json:"name"`
+	IsAdmin         bool   `json:"is_admin"`
+	InRotation      bool   `json:"in_rotation"`
+	GraceRemainingS *int   `json:"grace_remaining_s,omitempty"`
+}
+
+type NowView struct {
+	PlayID     string    `json:"play_id"`
+	Track      TrackView `json:"track"`
+	Owner      Person    `json:"owner"`
+	PositionS  float64   `json:"position_s"`
+	PositionAt int64     `json:"position_at"` // server clock, Unix milliseconds
+}
+
+type RotationEntry struct {
+	Sub      string `json:"sub"`
+	Name     string `json:"name"`
+	QueueLen int    `json:"queue_len"`
+}
+
+type QueueEntry struct {
+	ItemID int64     `json:"item_id"`
+	Track  TrackView `json:"track"`
+}
+
+type VoteView struct {
+	Count     int      `json:"count"`
+	Threshold int      `json:"threshold"`
+	Voters    []string `json:"voters"` // display names
+	IVoted    bool     `json:"i_voted"`
+}
+
+type RoomView struct {
+	Paused        bool `json:"paused"`
+	PlayerOnline  bool `json:"player_online"`
+	PlayerStalled bool `json:"player_stalled"`
+}
+
+type State struct {
+	Header
+	ServerTime int64           `json:"server_time"` // Unix milliseconds
+	Me         MeView          `json:"me"`
+	Now        *NowView        `json:"now"`
+	Rotation   []RotationEntry `json:"rotation"`
+	MyQueue    []QueueEntry    `json:"my_queue"`
+	Vote       VoteView        `json:"vote"`
+	Room       RoomView        `json:"room"`
+}
+
+type NoticeMsg struct {
+	Header
+	Level   string `json:"level"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+type ErrorMsg struct {
+	Header
+	RequestID string `json:"request_id"`
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+}
+
+// --- client -> server ---
+
+type QueueAdd struct {
+	Header
+	RequestID string `json:"request_id"`
+	URL       string `json:"url"`
+}
+
+type QueueRemove struct {
+	Header
+	RequestID string `json:"request_id"`
+	ItemID    int64  `json:"item_id"`
+}
+
+// PlayCmd is vote.skip, vote.unskip and skip.
+type PlayCmd struct {
+	Header
+	RequestID string `json:"request_id,omitempty"`
+	PlayID    string `json:"play_id"`
+}
+
+// BareCmd is leave, admin.pause and admin.resume.
+type BareCmd struct {
+	Header
+	RequestID string `json:"request_id,omitempty"`
+}
+
+type ClearQueue struct {
+	Header
+	RequestID string `json:"request_id,omitempty"`
+	UserSub   string `json:"user_sub"`
+}
+
+// --- server -> player ---
+
+type Play struct {
+	Header
+	PlayID   string  `json:"play_id"`
+	Source   string  `json:"source"`
+	SourceID string  `json:"source_id"`
+	StartS   float64 `json:"start_s"`
+}
+
+type Stop struct {
+	Header
+	PlayID string `json:"play_id"`
+}
+
+// --- player -> server ---
+
+type Hello struct {
+	Header
+	PlayID    string  `json:"play_id,omitempty"`
+	Status    string  `json:"status"`
+	PositionS float64 `json:"position_s,omitempty"`
+}
+
+// PlayerEvent is started and ended.
+type PlayerEvent struct {
+	Header
+	PlayID string `json:"play_id"`
+}
+
+type Progress struct {
+	Header
+	PlayID    string  `json:"play_id"`
+	PositionS float64 `json:"position_s"`
+}
+
+type Failed struct {
+	Header
+	PlayID string          `json:"play_id"`
+	Code   json.RawMessage `json:"code"` // YouTube number or "sc_error"
+}
+
+var clientTypes = map[string]func() any{
+	"queue.add":         func() any { return &QueueAdd{} },
+	"queue.remove":      func() any { return &QueueRemove{} },
+	"vote.skip":         func() any { return &PlayCmd{} },
+	"vote.unskip":       func() any { return &PlayCmd{} },
+	"skip":              func() any { return &PlayCmd{} },
+	"leave":             func() any { return &BareCmd{} },
+	"admin.pause":       func() any { return &BareCmd{} },
+	"admin.resume":      func() any { return &BareCmd{} },
+	"admin.clear_queue": func() any { return &ClearQueue{} },
+}
+
+var playerTypes = map[string]func() any{
+	"hello":    func() any { return &Hello{} },
+	"started":  func() any { return &PlayerEvent{} },
+	"progress": func() any { return &Progress{} },
+	"ended":    func() any { return &PlayerEvent{} },
+	"failed":   func() any { return &Failed{} },
+}
+
+// Decode strictly decodes a client (player=false) or player message. It also
+// returns the request_id when readable, to tag the error reply.
+func Decode(data []byte, player bool) (msg any, requestID string, err error) {
+	var h struct {
+		Header
+		RequestID string `json:"request_id"`
+	}
+	if err := json.Unmarshal(data, &h); err != nil {
+		return nil, "", ErrBadMessage
+	}
+	if h.V != ProtocolVersion {
+		return nil, h.RequestID, ErrVersion
+	}
+	types := clientTypes
+	if player {
+		types = playerTypes
+	}
+	ctor, ok := types[h.Type]
+	if !ok {
+		return nil, h.RequestID, ErrBadMessage
+	}
+	msg = ctor()
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(msg); err != nil || dec.More() {
+		return nil, h.RequestID, ErrBadMessage
+	}
+	return msg, h.RequestID, nil
+}

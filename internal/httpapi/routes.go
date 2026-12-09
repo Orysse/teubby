@@ -1,0 +1,103 @@
+// Package httpapi mounts Teubby's HTTP routes.
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"teubby/internal/auth"
+	"teubby/internal/config"
+	"teubby/internal/store"
+	"teubby/internal/ws"
+)
+
+type Deps struct {
+	Cfg         config.Config
+	Store       *store.Store
+	Sessions    *auth.Sessions
+	OIDC        *auth.OIDC
+	PlayerLogin http.Handler
+	Hub         *ws.Hub
+}
+
+// New returns the full handler. Anything not listed is a 404 (ServeMux default).
+// The pages and /static/ are served by teubby-front on the same host.
+func New(d Deps) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/session", func(w http.ResponseWriter, r *http.Request) { session(w, r, d.Sessions) })
+	mux.HandleFunc("GET /api/prelogin", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"csrf": auth.SetPreLoginCSRF(w)})
+	})
+	mux.Handle("POST /player/login", d.PlayerLogin)
+	mux.HandleFunc("GET /auth/login", d.OIDC.Login)
+	mux.HandleFunc("GET /auth/callback", d.OIDC.Callback)
+	mux.HandleFunc("POST /auth/logout", d.Sessions.Logout)
+	mux.HandleFunc("GET /ws/client", d.Hub.ServeClient)
+	mux.HandleFunc("GET /ws/player", d.Hub.ServePlayer)
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { healthz(w, r, d) })
+	return headers(mux)
+}
+
+// session tells the front which session the browser holds. A user session wins
+// over a player one; only the user kind gets its CSRF token (for the logout form).
+func session(w http.ResponseWriter, r *http.Request, s *auth.Sessions) {
+	for _, kind := range []string{auth.KindUser, auth.KindPlayer} {
+		se, err := s.FromRequest(r, kind)
+		if errors.Is(err, auth.ErrNoSession) {
+			continue
+		}
+		if err != nil {
+			// A database outage must not look like "logged out" and bounce the browser to login.
+			slog.Error("api session", "err", err)
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "unavailable"})
+			return
+		}
+		if kind == auth.KindUser {
+			writeJSON(w, http.StatusOK, map[string]string{"kind": kind, "csrf": auth.CSRFToken(se)})
+		} else {
+			writeJSON(w, http.StatusOK, map[string]string{"kind": kind})
+		}
+		return
+	}
+	writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
+}
+
+// headers: the back only returns JSON, redirects and plain-text errors, so its CSP
+// forbids everything. The pages' CSP lives in teubby-front's nginx.conf.
+func headers(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		h.Set("Strict-Transport-Security", "max-age=31536000")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// healthz is unauthenticated: no user data, no version.
+func healthz(w http.ResponseWriter, r *http.Request, d Deps) {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	_, err := d.Store.LoadRoom(ctx)
+	paused, online, stalled, failures := d.Hub.Health()
+	res := map[string]any{"ok": err == nil, "db_ok": err == nil, "paused": paused, "player_online": online,
+		"player_stalled": stalled, "consecutive_failures": failures}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	if err != nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}
+	json.NewEncoder(w).Encode(res)
+}

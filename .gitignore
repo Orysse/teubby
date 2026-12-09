@@ -1,0 +1,7 @@
+result
+*.db
+*.db-*
+*.bak-*
+backups/
+.env
+.playwright-mcp/

@@ -1,0 +1,168 @@
+// Package config loads Teubby's configuration from environment variables.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"net/netip"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type Config struct {
+	PublicOrigin     string // normalized, e.g. "https://teubby.example.com"
+	PublicHost       string // host[:port] of PublicOrigin
+	ListenAddr       string
+	TrustedProxies   []netip.Prefix
+	OIDCIssuer       string
+	OIDCClientID     string
+	OIDCClientSecret string
+	AdminSubs        map[string]bool
+	AdminEmails      map[string]bool
+	DBPath           string
+	YtDlpPath        string
+	PresenceGrace    time.Duration
+	VoteRatio        float64
+	VoteMin          int
+	StartTimeout     time.Duration
+	StallTimeout     time.Duration
+	FailureBreaker   int
+	PlayerReload     time.Duration
+	LongTrackWarn    time.Duration
+	MaxQueue         int
+	PlaysRetention   time.Duration
+}
+
+// Load reads the full server configuration. Any invalid value is an error.
+func Load() (Config, error) {
+	var c Config
+	var errs []error
+	get := func(name, def string, required bool) string {
+		v := os.Getenv(name)
+		if v == "" {
+			if required {
+				errs = append(errs, fmt.Errorf("%s is required", name))
+			}
+			return def
+		}
+		return v
+	}
+	dur := func(name, def string) time.Duration {
+		d, err := time.ParseDuration(get(name, def, false))
+		if err != nil || d <= 0 {
+			errs = append(errs, fmt.Errorf("%s: must be a positive duration", name))
+		}
+		return d
+	}
+	posInt := func(name, def string) int {
+		n, err := strconv.Atoi(get(name, def, false))
+		if err != nil || n <= 0 {
+			errs = append(errs, fmt.Errorf("%s: must be a positive integer", name))
+		}
+		return n
+	}
+
+	origin, host, err := NormalizeOrigin(get("TEUBBY_PUBLIC_ORIGIN", "", true))
+	if err != nil && os.Getenv("TEUBBY_PUBLIC_ORIGIN") != "" {
+		errs = append(errs, fmt.Errorf("TEUBBY_PUBLIC_ORIGIN: %w", err))
+	}
+	c.PublicOrigin, c.PublicHost = origin, host
+	c.ListenAddr = get("TEUBBY_LISTEN_ADDR", "127.0.0.1:8080", false)
+	for _, s := range strings.Split(get("TEUBBY_TRUSTED_PROXIES", "127.0.0.1/32,::1/128", false), ",") {
+		if s = strings.TrimSpace(s); s == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("TEUBBY_TRUSTED_PROXIES: invalid CIDR %q", s))
+			continue
+		}
+		c.TrustedProxies = append(c.TrustedProxies, p.Masked())
+	}
+	c.OIDCIssuer = get("TEUBBY_OIDC_ISSUER", "", true)
+	c.OIDCClientID = get("TEUBBY_OIDC_CLIENT_ID", "", true)
+	if f := get("TEUBBY_OIDC_CLIENT_SECRET_FILE", "", true); f != "" {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("TEUBBY_OIDC_CLIENT_SECRET_FILE: %w", err))
+		}
+		c.OIDCClientSecret = strings.TrimSpace(string(b))
+	}
+	c.AdminSubs, c.AdminEmails, err = ParseAdmins(os.Getenv("TEUBBY_ADMINS"))
+	if err != nil {
+		errs = append(errs, err)
+	}
+	c.DBPath = get("TEUBBY_DB_PATH", "", true)
+	c.YtDlpPath = get("TEUBBY_YTDLP_PATH", "", true)
+	c.PresenceGrace = dur("TEUBBY_PRESENCE_GRACE", "150s")
+	c.VoteRatio, err = strconv.ParseFloat(get("TEUBBY_VOTE_RATIO", "0.5", false), 64)
+	if err != nil || !(c.VoteRatio > 0 && c.VoteRatio <= 1) {
+		errs = append(errs, errors.New("TEUBBY_VOTE_RATIO: must be in ]0, 1]"))
+	}
+	c.VoteMin = posInt("TEUBBY_VOTE_MIN", "2")
+	c.StartTimeout = dur("TEUBBY_START_TIMEOUT", "45s")
+	c.StallTimeout = dur("TEUBBY_STALL_TIMEOUT", "30s")
+	c.FailureBreaker = posInt("TEUBBY_FAILURE_BREAKER", "3")
+	c.PlayerReload = dur("TEUBBY_PLAYER_RELOAD", "4h")
+	c.LongTrackWarn = dur("TEUBBY_LONG_TRACK_WARN", "600s")
+	c.MaxQueue = posInt("TEUBBY_MAX_QUEUE", "30")
+	c.PlaysRetention = dur("TEUBBY_PLAYS_RETENTION", "2160h")
+	return c, errors.Join(errs...)
+}
+
+// LoadCLI reads only what the CLI subcommands need, so `kubectl exec … teubby player …`
+// works without the OIDC secret.
+func LoadCLI() (Config, error) {
+	c := Config{DBPath: os.Getenv("TEUBBY_DB_PATH"), PlaysRetention: 2160 * time.Hour}
+	if c.DBPath == "" {
+		return c, errors.New("TEUBBY_DB_PATH is required")
+	}
+	if v := os.Getenv("TEUBBY_PLAYS_RETENTION"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			return c, errors.New("TEUBBY_PLAYS_RETENTION: must be a positive duration")
+		}
+		c.PlaysRetention = d
+	}
+	return c, nil
+}
+
+// NormalizeOrigin lowercases scheme and host, strips a trailing slash and
+// rejects anything else than https (or http on localhost).
+func NormalizeOrigin(raw string) (origin, host string, err error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", "", err
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || u.Host == "" {
+		return "", "", errors.New("must be scheme://host[:port] only")
+	}
+	scheme, host := strings.ToLower(u.Scheme), strings.ToLower(u.Host)
+	if scheme != "https" && !(scheme == "http" && strings.ToLower(u.Hostname()) == "localhost") {
+		return "", "", errors.New("must use https (http allowed only for localhost)")
+	}
+	return scheme + "://" + host, host, nil
+}
+
+// ParseAdmins parses "sub:<value>,email:<value>,...".
+func ParseAdmins(s string) (subs, emails map[string]bool, err error) {
+	subs, emails = map[string]bool{}, map[string]bool{}
+	for _, e := range strings.Split(s, ",") {
+		if e = strings.TrimSpace(e); e == "" {
+			continue
+		}
+		kind, val, ok := strings.Cut(e, ":")
+		switch {
+		case ok && kind == "sub" && val != "":
+			subs[val] = true
+		case ok && kind == "email" && val != "":
+			emails[strings.ToLower(val)] = true
+		default:
+			return nil, nil, fmt.Errorf("TEUBBY_ADMINS: invalid entry %q (want sub:<v> or email:<v>)", e)
+		}
+	}
+	return subs, emails, nil
+}

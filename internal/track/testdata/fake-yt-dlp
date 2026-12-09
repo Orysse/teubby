@@ -1,0 +1,22 @@
+#!/bin/sh
+# Fake yt-dlp for tests: logs its argv to $HOME/args, answers by URL (last arg).
+dir=$(dirname "$0")
+for a in "$@"; do printf '%s\n' "$a"; done > "$HOME/args"
+for url in "$@"; do :; done
+case "$url" in
+  *v=dQw4w9WgXcQ) cat "$dir/yt_ok.json" ;;
+  *v=-execABCDEF) cat "$dir/yt_dash.json" ;;
+  *v=liveliveliv) cat "$dir/yt_live.json" ;;
+  *v=premierexxx) cat "$dir/yt_premiere.json" ;;
+  *v=noembedxxxx) cat "$dir/yt_noembed.json" ;;
+  *v=nodurationx) cat "$dir/yt_noduration.json" ;;
+  *v=goneeeeeeee) echo "ERROR: [youtube] goneeeeeeee: Video unavailable. This video has been removed by the uploader" >&2; exit 1 ;;
+  *v=sleepyyyyyy) exec sleep 30 ;;
+  *v=slowwwwwwww) sleep 0.3; cat "$dir/yt_slow.json" ;;
+  *v=notjsonxxxx) echo "this is not json" ;;
+  *v=hugeeeeeeee) exec head -c 6000000 /dev/zero ;;
+  *v=crashxxxxxx) echo "Traceback (most recent call last):" >&2; exit 2 ;;
+  */artiste/titre) cat "$dir/sc_ok.json" ;;
+  */artiste/extrait) cat "$dir/sc_preview.json" ;;
+  *) echo "ERROR: unexpected url $url" >&2; exit 1 ;;
+esac

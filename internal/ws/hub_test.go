@@ -1,0 +1,347 @@
+package ws
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"teubby/internal/auth"
+	"teubby/internal/config"
+	"teubby/internal/room"
+	"teubby/internal/store"
+	"teubby/internal/track"
+)
+
+func TestMain(m *testing.M) {
+	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	os.Exit(m.Run())
+}
+
+const origin = "http://localhost:8080"
+
+type fakeResolver struct{}
+
+func (fakeResolver) Metadata(_ context.Context, ref track.Ref) (store.Track, error) {
+	return store.Track{Key: "yt:" + ref.ID, Source: "yt", SourceID: ref.ID, CanonicalURL: ref.CanonicalURL, Title: "T", DurationS: 700, FetchedAt: time.Now().Unix()}, nil
+}
+
+type env struct {
+	st   *store.Store
+	sess *auth.Sessions
+	hub  *Hub
+	srv  *httptest.Server
+	now  time.Time
+}
+
+func newEnv(t *testing.T) *env {
+	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{PublicOrigin: origin, PublicHost: "localhost:8080", PresenceGrace: time.Minute, VoteRatio: 0.5, VoteMin: 2,
+		StartTimeout: time.Minute, StallTimeout: time.Minute, FailureBreaker: 3, PlayerReload: time.Hour, LongTrackWarn: 600 * time.Second, MaxQueue: 30}
+	e := &env{st: st, now: time.Now()}
+	e.sess = &auth.Sessions{Store: st, Cfg: cfg, Now: func() time.Time { return e.now }}
+	e.hub = NewHub(cfg, st, e.sess, fakeResolver{})
+	r, err := room.New(context.Background(), cfg, st, e.hub, room.RealClock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.hub.Room = r
+	ctx, cancel := context.WithCancel(context.Background())
+	roomDone := make(chan struct{})
+	go func() { r.Run(ctx); close(roomDone) }()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /ws/client", e.hub.ServeClient)
+	mux.HandleFunc("GET /ws/player", e.hub.ServePlayer)
+	e.srv = httptest.NewServer(mux)
+	t.Cleanup(func() {
+		e.hub.CloseAll()
+		e.srv.Close()
+		cancel()
+		<-roomDone
+		st.Close()
+	})
+	return e
+}
+
+func (e *env) userCookie(t *testing.T, sub string) *http.Cookie {
+	t.Helper()
+	if err := e.st.UpsertUser(context.Background(), store.User{Sub: sub, Name: "N-" + sub}, 1); err != nil {
+		t.Fatal(err)
+	}
+	c, err := e.sess.NewUser(context.Background(), sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func (e *env) playerCookie(t *testing.T) (int64, *http.Cookie) {
+	t.Helper()
+	id, _, err := auth.CreatePlayer(context.Background(), e.st, "salle", e.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := e.sess.NewPlayer(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id, c
+}
+
+func (e *env) dial(path string, c *http.Cookie, org string) (*websocket.Conn, *http.Response, error) {
+	h := http.Header{}
+	if org != "" {
+		h.Set("Origin", org)
+	}
+	if c != nil {
+		h.Set("Cookie", c.Name+"="+c.Value)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return websocket.Dial(ctx, "ws"+strings.TrimPrefix(e.srv.URL, "http")+path, &websocket.DialOptions{HTTPHeader: h})
+}
+
+func (e *env) mustDial(t *testing.T, path string, c *http.Cookie) *websocket.Conn {
+	t.Helper()
+	ws, _, err := e.dial(path, c, origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ws.CloseNow() })
+	return ws
+}
+
+func send(t *testing.T, c *websocket.Conn, msg string) {
+	t.Helper()
+	if err := c.Write(context.Background(), websocket.MessageText, []byte(msg)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// readType reads until a message of the given type arrives.
+func readType(t *testing.T, c *websocket.Conn, typ string) map[string]any {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for {
+		_, b, err := c.Read(ctx)
+		if err != nil {
+			t.Fatalf("waiting for %s: %v", typ, err)
+		}
+		var m map[string]any
+		json.Unmarshal(b, &m)
+		if m["type"] == typ {
+			return m
+		}
+	}
+}
+
+// closeStatus reads until the connection closes and returns the close code.
+func closeStatus(c *websocket.Conn, timeout time.Duration) websocket.StatusCode {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	for {
+		if _, _, err := c.Read(ctx); err != nil {
+			return websocket.CloseStatus(err)
+		}
+	}
+}
+
+func status(resp *http.Response) int {
+	if resp == nil {
+		return 0
+	}
+	return resp.StatusCode
+}
+
+func TestOpenChecks(t *testing.T) {
+	e := newEnv(t)
+	uc := e.userCookie(t, "alice")
+	_, pc := e.playerCookie(t)
+	for name, c := range map[string]struct {
+		path   string
+		cookie *http.Cookie
+		origin string
+		want   int
+	}{
+		"no session":            {"/ws/client", nil, origin, 401},
+		"foreign origin":        {"/ws/client", uc, "https://evil.example", 403},
+		"no origin":             {"/ws/client", uc, "", 403},
+		"player on client":      {"/ws/client", pc, origin, 401},
+		"user on player":        {"/ws/player", uc, origin, 401},
+		"player id in user jar": {"/ws/client", &http.Cookie{Name: auth.UserCookie, Value: pc.Value}, origin, 401},
+	} {
+		_, resp, err := e.dial(c.path, c.cookie, c.origin)
+		if err == nil || status(resp) != c.want {
+			t.Errorf("%s: err=%v status=%d want %d", name, err, status(resp), c.want)
+		}
+	}
+}
+
+// The test server's Host is 127.0.0.1:port, not the public host: this is the
+// proxy case, accepted because Origin matches the public origin exactly.
+func TestProxyHostAcceptedAndFullState(t *testing.T) {
+	e := newEnv(t)
+	c := e.mustDial(t, "/ws/client", e.userCookie(t, "alice"))
+	st := readType(t, c, "state")
+	me := st["me"].(map[string]any)
+	if me["sub"] != "alice" || st["v"] != float64(1) || st["rotation"] == nil || st["my_queue"] == nil || st["room"] == nil {
+		t.Fatalf("state %v", st)
+	}
+}
+
+func TestQueueAddAndLongTrackNotice(t *testing.T) {
+	e := newEnv(t)
+	c := e.mustDial(t, "/ws/client", e.userCookie(t, "alice"))
+	send(t, c, `{"v":1,"type":"queue.add","request_id":"r1","url":"https://youtu.be/dQw4w9WgXcQ"}`)
+	// state and notice may arrive in either order
+	var gotNotice, gotQueue bool
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for !gotNotice || !gotQueue {
+		_, b, err := c.Read(ctx)
+		if err != nil {
+			t.Fatalf("notice=%v queue=%v: %v", gotNotice, gotQueue, err)
+		}
+		var m map[string]any
+		json.Unmarshal(b, &m)
+		switch m["type"] {
+		case "notice":
+			gotNotice = true
+		case "state":
+			gotQueue = gotQueue || len(m["my_queue"].([]any)) == 1
+		}
+	}
+	send(t, c, `{"v":1,"type":"queue.add","request_id":"r2","url":"https://evil.example/x"}`)
+	if m := readType(t, c, "error"); m["code"] != "invalid_url" || m["request_id"] != "r2" {
+		t.Fatalf("error %v", m)
+	}
+}
+
+func TestBadMessages(t *testing.T) {
+	e := newEnv(t)
+	c := e.mustDial(t, "/ws/client", e.userCookie(t, "alice"))
+	send(t, c, `{"v":1,"type":"nope","request_id":"a"}`)
+	if m := readType(t, c, "error"); m["code"] != "bad_request" || m["request_id"] != "a" {
+		t.Fatalf("%v", m)
+	}
+	send(t, c, `{"v":1,"type":"leave","extra":1}`)
+	if m := readType(t, c, "error"); m["code"] != "bad_request" {
+		t.Fatalf("unknown field accepted: %v", m)
+	}
+	send(t, c, `{"v":1,"type":"started","play_id":"x"}`) // player message on a client socket
+	if m := readType(t, c, "error"); m["code"] != "bad_request" {
+		t.Fatalf("%v", m)
+	}
+	send(t, c, `{"v":2,"type":"leave"}`)
+	if m := readType(t, c, "error"); m["code"] != "incompatible_version" {
+		t.Fatalf("%v", m)
+	}
+	if s := closeStatus(c, 5*time.Second); s != websocket.StatusPolicyViolation {
+		t.Fatalf("close %v", s)
+	}
+}
+
+func TestReadLimit(t *testing.T) {
+	e := newEnv(t)
+	c := e.mustDial(t, "/ws/client", e.userCookie(t, "alice"))
+	c.Write(context.Background(), websocket.MessageText, []byte(`{"v":1,"type":"leave","x":"`+strings.Repeat("a", 17<<10)+`"}`))
+	if s := closeStatus(c, 5*time.Second); s != websocket.StatusMessageTooBig {
+		t.Fatalf("close %v", s)
+	}
+}
+
+func TestRateLimit(t *testing.T) {
+	e := newEnv(t)
+	c := e.mustDial(t, "/ws/client", e.userCookie(t, "alice"))
+	for i := 0; i < 15; i++ {
+		c.Write(context.Background(), websocket.MessageText, []byte(`{"v":1,"type":"nope"}`))
+	}
+	if s := closeStatus(c, 5*time.Second); s != websocket.StatusPolicyViolation {
+		t.Fatalf("close %v", s)
+	}
+}
+
+func TestSecondPlayerReplacesFirst(t *testing.T) {
+	e := newEnv(t)
+	_, pc := e.playerCookie(t)
+	first := e.mustDial(t, "/ws/player", pc)
+	send(t, first, `{"v":1,"type":"hello","status":"idle"}`)
+	e.mustDial(t, "/ws/player", pc)
+	if s := closeStatus(first, 5*time.Second); s != StatusReplaced {
+		t.Fatalf("close %v", s)
+	}
+}
+
+func TestRevokedPlayerClosed(t *testing.T) {
+	e := newEnv(t)
+	id, pc := e.playerCookie(t)
+	p := e.mustDial(t, "/ws/player", pc)
+	send(t, p, `{"v":1,"type":"hello","status":"idle"}`)
+	if err := e.st.RevokePlayer(context.Background(), id, e.now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	e.hub.CheckSessions(context.Background()) // what Run does every 5 s
+	if s := closeStatus(p, 6*time.Second); s != StatusRevoked || time.Since(start) > 6*time.Second {
+		t.Fatalf("close %v after %v", s, time.Since(start))
+	}
+}
+
+func TestExpiredUserSessionClosed(t *testing.T) {
+	e := newEnv(t)
+	c := e.mustDial(t, "/ws/client", e.userCookie(t, "alice"))
+	readType(t, c, "state")
+	e.now = e.now.Add(31 * 24 * time.Hour) // fake clock past the absolute expiry
+	e.hub.CheckSessions(context.Background())
+	if s := closeStatus(c, 6*time.Second); s != StatusRevoked {
+		t.Fatalf("close %v", s)
+	}
+}
+
+func TestPlayerGetsPlay(t *testing.T) {
+	e := newEnv(t)
+	_, pc := e.playerCookie(t)
+	p := e.mustDial(t, "/ws/player", pc)
+	c := e.mustDial(t, "/ws/client", e.userCookie(t, "alice"))
+	readType(t, c, "state")
+	send(t, p, `{"v":1,"type":"hello","status":"idle"}`)
+	send(t, c, `{"v":1,"type":"queue.add","request_id":"r","url":"https://youtu.be/dQw4w9WgXcQ"}`)
+	m := readType(t, p, "play")
+	if m["source"] != "yt" || m["source_id"] != "dQw4w9WgXcQ" || len(m["play_id"].(string)) != 32 {
+		t.Fatalf("play %v", m)
+	}
+	send(t, p, `{"v":1,"type":"failed","play_id":"`+m["play_id"].(string)+`","code":150}`)
+	if n := readType(t, c, "notice"); n["code"] != "track_failed" && n["code"] != "long_track" {
+		t.Fatalf("notice %v", n)
+	}
+}
+
+func TestDecode(t *testing.T) {
+	if _, _, err := Decode([]byte(`{"v":1,"type":"hello","status":"idle"} {}`), true); !errors.Is(err, ErrBadMessage) {
+		t.Fatalf("trailing data: %v", err)
+	}
+	m, _, err := Decode([]byte(`{"v":1,"type":"failed","play_id":"p","code":"sc_error"}`), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, ok := failCode(m.(*Failed).Code); !ok || code != "sc_error" {
+		t.Fatalf("code %q", code)
+	}
+	if _, ok := failCode(json.RawMessage(`{"x":1}`)); ok {
+		t.Fatal("object code accepted")
+	}
+}

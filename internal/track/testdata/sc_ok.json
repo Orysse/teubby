@@ -1,0 +1,1 @@
+{"id": "1234567890", "title": "Titre", "uploader": "Artiste", "duration": 245.123, "thumbnail": "https://i1.sndcdn.com/artworks-000-t500x500.jpg", "webpage_url": "https://soundcloud.com/artiste/titre", "formats": [{"format_id": "hls_aac_160k"}, {"format_id": "http_mp3_128"}, {"format_id": "hls_opus_64"}]}

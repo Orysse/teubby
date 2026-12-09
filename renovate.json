@@ -1,0 +1,14 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "nix": { "enabled": true },
+  "lockFileMaintenance": { "enabled": true },
+  "postUpdateOptions": ["gomodTidy"],
+  "packageRules": [
+    {
+      "description": "Go module bumps change nix/package.nix's vendorHash: CI fails until it is updated by hand.",
+      "matchManagers": ["gomod"],
+      "prBodyNotes": ["Update `vendorHash` in nix/package.nix (build once, copy the `got:` hash)."]
+    }
+  ]
+}
