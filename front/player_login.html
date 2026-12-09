@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Teubby - connexion du lecteur</title>
+<link rel="stylesheet" href="/static/teubby.css">
+<script type="module" src="/static/player_login.js"></script>
+</head>
+<body class="page-login">
+<main class="login">
+  <p class="wordmark wordmark--lg">Teubby</p>
+  <h1 class="login__title">Connexion du lecteur</h1>
+  <form method="post" action="/player/login" class="login__form">
+    <input type="hidden" name="csrf" value="">
+    <label for="token">Jeton du lecteur</label>
+    <input class="input" type="password" id="token" name="token" autocomplete="off" required autofocus>
+    <button class="btn btn--primary" type="submit" disabled>Connecter</button>
+  </form>
+</main>
+</body>
+</html>
