@@ -11,7 +11,7 @@
 <script type="module" src="/static/client.js"></script>
 </head>
 <body class="page-client">
-<a class="skip-link" href="#add-url">Aller à l'ajout d'un lien</a>
+<a class="skip-link" href="#add-q">Aller à l'ajout d'un morceau</a>
 
 <header class="topbar">
   <div class="topbar__inner">
@@ -34,8 +34,9 @@
         <button type="button" class="btn btn--on-blue" id="btn-skip" hidden>Passer</button>
         <button type="button" class="btn btn--on-blue-outline" id="btn-save-now" aria-haspopup="menu">Ranger</button>
         <div class="vote" id="vote" hidden>
-          <button type="button" class="btn btn--on-blue" id="btn-vote" aria-describedby="vote-voters"></button>
+          <button type="button" class="btn btn--on-blue" id="btn-vote" aria-describedby="vote-voters vote-hint"></button>
           <span class="vote__count" id="vote-count"></span>
+          <span class="vote__hint" id="vote-hint" hidden>Ajoute un morceau pour pouvoir voter</span>
           <span class="vote__voters" id="vote-voters" role="tooltip"></span>
         </div>
       </div>
@@ -66,17 +67,26 @@
     <div class="col col--main">
       <section class="panel panel--add" aria-labelledby="h-add">
         <header class="panel__head"><h2 id="h-add">Ajouter un morceau</h2></header>
-        <form class="add" id="add-form" novalidate>
-          <label class="sr-only" for="add-url">Lien YouTube ou SoundCloud</label>
-          <input class="input" id="add-url" name="url" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Colle un lien YouTube ou SoundCloud" aria-describedby="add-error">
-          <button class="btn btn--primary" id="add-btn" type="submit">Ajouter</button>
+        <form class="add" id="add-form" role="search" novalidate>
+          <label class="sr-only" for="add-q">Titre, artiste ou lien YouTube / SoundCloud</label>
+          <input class="input" id="add-q" name="q" type="text" enterkeyhint="search" autocomplete="off" spellcheck="false" placeholder="Cherche un titre ou colle un lien" aria-describedby="add-error">
+          <button class="btn btn--primary" id="add-btn" type="submit">Chercher</button>
           <p class="field-error" id="add-error" role="alert" hidden></p>
         </form>
+        <div class="tabs" id="search-tabs" role="tablist" aria-label="Source de la recherche">
+          <button type="button" class="tab" role="tab" id="tab-yt" data-source="yt" aria-selected="true" aria-controls="search-panel" tabindex="0"><span>YouTube</span><span class="tab__busy" aria-hidden="true">…</span></button>
+          <button type="button" class="tab" role="tab" id="tab-sc" data-source="sc" aria-selected="false" aria-controls="search-panel" tabindex="-1"><span>SoundCloud</span><span class="tab__busy" aria-hidden="true">…</span></button>
+          <button type="button" class="tab" role="tab" id="tab-nd" data-source="nd" aria-selected="false" aria-controls="search-panel" tabindex="-1"><span>Navidrome</span><span class="tab__busy" aria-hidden="true">…</span></button>
+        </div>
+        <div class="results-panel" id="search-panel" role="tabpanel" aria-labelledby="tab-yt" aria-busy="false">
+          <p class="hint" id="search-status" role="status"></p>
+          <ul class="queue queue--folder results" id="results"></ul>
+        </div>
       </section>
 
       <section class="panel panel--queue" aria-labelledby="h-queue">
         <header class="panel__head"><h2 id="h-queue">Ma file</h2><span class="panel__meta" id="queue-meta"></span></header>
-        <p class="hint" id="queue-empty">Rien en attente. Colle un lien ci-dessus pour entrer dans la rotation.</p>
+        <p class="hint" id="queue-empty">Rien en attente. Cherche un morceau ou colle un lien ci-dessus pour entrer dans la rotation.</p>
         <ul class="queue" id="queue"></ul>
       </section>
 

@@ -19,6 +19,8 @@ const ERRORS = {
   folder_full: 'Ce dossier est plein (200 morceaux).',
   name_taken: 'Tu as déjà un dossier avec ce nom.',
   invalid_name: 'Le nom doit faire entre 1 et 40 caractères.',
+  source_disabled: 'Navidrome n’est pas configuré.',
+  nd_error: 'Navidrome ne répond pas. Réessaie.',
 };
 const FATAL = [4001, 4003];
 const MAX_QUEUE = 30, MAX_FOLDERS = 20;
@@ -60,6 +62,9 @@ const fmt = (s) => {
 };
 const plural = (n, one, many) => `${n} ${n > 1 ? many : one}`;
 const safeUrl = (u) => (typeof u === 'string' && /^https:\/\//.test(u) ? u : null);
+const safeImg = (u) => (typeof u === 'string' && /^(https:\/\/|\/api\/nd\/cover\/)/.test(u) ? u : null);
+const SOURCES = { yt: 'YouTube', sc: 'SoundCloud', nd: 'Navidrome' };
+const isUrl = (s) => /^https?:\/\//i.test(s);
 
 // --- toasts ---
 function toast(message, level = 'info') {
@@ -105,6 +110,7 @@ const ws = connect({
     if (m.type === 'state') onState(m);
     else if (m.type === 'notice') toast(m.message, m.level);
     else if (m.type === 'folders') onFolders(m);
+    else if (m.type === 'search_results') onResults(m);
     else if (m.type === 'error') onError(m);
   },
 });
@@ -121,6 +127,11 @@ function onError(m) {
   saves.delete(m.request_id);
   const fp = [...fpending].find(([, p]) => p.id === m.request_id);
   if (fp) { ferrors.set(fp[0], text); endFolderAdd(fp[0], false); return; }
+  if (search.dead.has(m.request_id)) return; // answer to a search we gave up on
+  const sr = Object.entries(search.tabs).find(([, t]) => t.req === m.request_id);
+  if (sr) { searchFailed(sr[0], m.code, text); return; }
+  const ar = [...adding].find(([, p]) => p.id === m.request_id);
+  if (ar) { endAdd(ar[0], false); toast(text, 'error'); return; }
   if (pending && m.request_id === pending.id) { endPending(false); showAddError(text); }
   else toast(text, 'error');
 }
@@ -134,31 +145,37 @@ function onState(s) {
   newIds = new Set([...newIds].filter((id) => ids.has(id)));
   prevIds = ids; seenQueue = true;
   if (pending && (s.my_queue.length !== pending.before || (s.now?.play_id ?? '') !== pending.playId)) endPending(true);
+  // Same heuristic for results added by key. shortcut: two adds in flight at once both end on the first state change.
+  for (const [key, p] of [...adding]) if (s.my_queue.length !== p.before || (s.now?.play_id ?? '') !== p.playId) endAdd(key, true);
   render();
 }
 let prevIds = new Set();
 
-// --- add form ---
+// --- add area: one field, search on submit, or a pasted link ---
+const searchEmpty = () => Object.fromEntries(Object.keys(SOURCES).map((k) => [k, {}]));
+// tabs[src] = {req, timer, results: [{key, track}], error}; the caches are valid for `q` only.
+const search = { q: '', active: 'yt', ndOff: false, tabs: searchEmpty(), dead: new Set() };
+const adding = new Map();   // track key -> {id, before, playId, timer}: queue.add by key in flight
+
 function showAddError(text) {
   const e = $('add-error');
   e.textContent = text || '';
   e.hidden = !text;
-  $('add-url').setAttribute('aria-invalid', text ? 'true' : 'false');
+  $('add-q').setAttribute('aria-invalid', text ? 'true' : 'false');
+}
+function syncAddBtn() {
+  if (pending) return;
+  $('add-btn').textContent = isUrl($('add-q').value.trim()) ? 'Ajouter le lien' : 'Chercher';
 }
 function endPending(ok) {
   clearTimeout(pending.timer);
   pending = null;
   $('add-btn').disabled = false;
-  $('add-btn').textContent = 'Ajouter';
-  $('add-url').readOnly = false;
-  if (ok) { $('add-url').value = ''; showAddError(''); }
+  $('add-q').readOnly = false;
+  if (ok) { $('add-q').value = ''; showAddError(''); }
+  syncAddBtn();
 }
-$('add-form').addEventListener('submit', (ev) => {
-  ev.preventDefault();
-  if (pending) return;
-  const url = $('add-url').value.trim();
-  if (!url) { showAddError('Colle un lien pour continuer.'); $('add-url').focus(); return; }
-  if (!/^https?:\/\//i.test(url)) { showAddError(ERRORS.invalid_url); $('add-url').focus(); return; }
+function addLink(url) {
   showAddError('');
   const id = 'r' + ++reqSeq;
   if (!send({ type: 'queue.add', request_id: id, url })) return;
@@ -167,14 +184,132 @@ $('add-form').addEventListener('submit', (ev) => {
     // yt-dlp can take up to 20 s; after that, stop waiting.
     timer: setTimeout(() => { if (pending) { endPending(false); showAddError('Pas de réponse du serveur. Vérifie ta file et réessaie.'); } }, 25000),
   };
-  $('add-btn').disabled = true; $('add-btn').textContent = 'Analyse du lien…'; $('add-url').readOnly = true;
+  $('add-btn').disabled = true; $('add-btn').textContent = 'Analyse du lien…'; $('add-q').readOnly = true;
+}
+$('add-form').addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  if (pending) return;
+  const q = $('add-q').value.trim();
+  if (!q) { showAddError('Écris un titre ou colle un lien pour continuer.'); $('add-q').focus(); return; }
+  if (isUrl(q)) { addLink(q); return; }
+  if (q.length > 100) { showAddError('Une recherche fait 100 caractères au maximum.'); $('add-q').focus(); return; }
+  showAddError('');
+  runSearch(search.active, q, true);
 });
-$('add-url').addEventListener('input', () => { if (!pending) showAddError(''); });
+$('add-q').addEventListener('input', () => { if (!pending) { showAddError(''); syncAddBtn(); } });
+
+// Search runs only on submit or tab switch (yt-dlp is expensive), never per keystroke.
+function runSearch(src, q, force) {
+  if (q !== search.q) { // new query: drop every cache and ignore late answers
+    for (const t of Object.values(search.tabs)) { clearTimeout(t.timer); if (t.req) search.dead.add(t.req); }
+    search.tabs = searchEmpty(); search.q = q;
+  }
+  const t = search.tabs[src];
+  if (t.req || (!force && (t.results || t.error))) { renderSearch(); return; }
+  const id = rid();
+  if (!send({ type: 'search', request_id: id, source: src, query: q })) { renderSearch(); return; }
+  t.error = null; t.results = null; t.req = id;
+  t.timer = setTimeout(() => {
+    if (t.req !== id) return;
+    t.req = null; t.error = 'Pas de réponse du serveur. Réessaie.'; search.dead.add(id); renderSearch();
+  }, 25000);
+  renderSearch();
+}
+function onResults(m) {
+  if (search.dead.has(m.request_id)) return;
+  const t = search.tabs[m.source];
+  if (!t || t.req !== m.request_id) return;
+  clearTimeout(t.timer); t.req = null;
+  t.results = (Array.isArray(m.results) ? m.results : []).filter((r) => r && typeof r.key === 'string' && r.track);
+  renderSearch();
+}
+function searchFailed(src, code, text) {
+  const t = search.tabs[src];
+  clearTimeout(t.timer); t.req = null;
+  if (code === 'source_disabled') { // Navidrome not configured: hide its tab for the session
+    search.ndOff = true; search.tabs[src] = {};
+    if (search.active === src) { search.active = 'yt'; toast(text, 'warn'); if (search.q) runSearch('yt', search.q, false); }
+  } else t.error = text;
+  renderSearch();
+}
+function selectTab(src) {
+  search.active = src;
+  const q = $('add-q').value.trim();
+  if (q && !isUrl(q) && q.length <= 100) runSearch(src, q, false); // same query: cached result or a fresh search on this source
+  renderSearch();
+}
+const tabEls = [...document.querySelectorAll('#search-tabs [role="tab"]')];
+for (const b of tabEls) b.addEventListener('click', () => selectTab(b.dataset.source));
+// Manual activation: arrows only move focus, Enter/Space picks the source (each pick can cost a 20 s search).
+$('search-tabs').addEventListener('keydown', (ev) => {
+  const tabs = tabEls.filter((b) => !b.hidden), i = tabs.indexOf(document.activeElement), n = tabs.length;
+  const to = { ArrowRight: (i + 1) % n, ArrowLeft: (i - 1 + n) % n, Home: 0, End: n - 1 }[ev.key];
+  if (to == null || i < 0) return;
+  ev.preventDefault(); tabs[to].focus();
+});
+
+function addByKey(key) {
+  if (adding.has(key)) return;
+  const id = rid();
+  if (!send({ type: 'queue.add', request_id: id, track: key })) return;
+  adding.set(key, {
+    id, before: state?.my_queue.length ?? 0, playId: state?.now?.play_id ?? '',
+    timer: setTimeout(() => { if (adding.has(key)) { endAdd(key, false); toast('Pas de réponse du serveur. Vérifie ta file et réessaie.', 'warn'); } }, 25000),
+  });
+  renderSearch();
+}
+function endAdd(key, ok) {
+  clearTimeout(adding.get(key)?.timer);
+  adding.delete(key);
+  if (ok) toast('Ajouté à ta file.');
+  renderSearch();
+}
+
+function resultRow(r) {
+  const t = r.track, busy = adding.has(r.key), key = r.key;
+  const row = h('li', {},
+    thumbOf(t),
+    h('div', { class: 'queue__text' },
+      h('p', { class: 'queue__title' }, titleOf(t)),
+      h('p', { class: 'queue__by' }, h('span', { class: 'src', text: String(t.source).toUpperCase() }), t.uploader)),
+    h('span', { class: 'queue__dur', text: t.duration_s > 0 ? fmt(t.duration_s) : '' }),
+    h('div', { class: 'queue__acts' },
+      // aria-disabled, not disabled: the button keeps keyboard focus while the row is busy.
+      h('button', {
+        type: 'button', class: 'btn btn--small btn--ghost', 'data-focus': 'add-' + key, 'aria-disabled': busy ? 'true' : null,
+        'aria-label': `Ajouter ${t.title} à ma file`, text: busy ? 'Ajout…' : 'Ajouter', onclick: () => addByKey(key),
+      }),
+      saveButton(t, 'save-r-' + key, key)));
+  dragSource(row, { kind: 'result', ref: key });
+  return row;
+}
+
+function renderSearch() {
+  const a = search.active, t = search.tabs[a], label = SOURCES[a];
+  for (const b of tabEls) {
+    const s = b.dataset.source, on = s === a;
+    b.setAttribute('aria-selected', String(on));
+    b.tabIndex = on ? 0 : -1;
+    b.classList.toggle('is-busy', !!search.tabs[s].req);
+    if (s === 'nd') b.hidden = search.ndOff;
+  }
+  $('search-panel').setAttribute('aria-labelledby', 'tab-' + a);
+  $('search-panel').setAttribute('aria-busy', String(!!t.req));
+  const st = $('search-status');
+  st.classList.toggle('is-error', !!t.error);
+  let text = '';
+  if (t.req) text = `Recherche sur ${label}…` + (a === 'nd' ? '' : ' Cela peut prendre quelques secondes.');
+  else if (t.error) text = t.error;
+  else if (t.results) text = t.results.length ? `${plural(t.results.length, 'résultat', 'résultats')} sur ${label} pour « ${search.q} »` : `Aucun résultat sur ${label} pour « ${search.q} ».`;
+  else text = search.q ? `Valide pour chercher « ${search.q} » sur ${label}.` : 'Tape un titre ou un artiste puis valide avec Entrée. Colle un lien pour l’ajouter directement.';
+  if (st.textContent !== text) st.textContent = text;
+  fill($('results'), (t.results || []).map(resultRow));
+}
 
 // --- actions ---
 $('btn-skip').addEventListener('click', () => state?.now && send({ type: 'skip', play_id: state.now.play_id }));
 $('btn-vote').addEventListener('click', () => {
-  if (!state?.now) return;
+  if (!state?.now || !state.me.in_rotation) return;
   send({ type: state.vote.i_voted ? 'vote.unskip' : 'vote.skip', play_id: state.now.play_id });
 });
 $('btn-pause').addEventListener('click', () => send({ type: state?.room.paused ? 'admin.resume' : 'admin.pause' }));
@@ -222,13 +357,17 @@ function renderOnAir() {
   $('t-total').textContent = fmt(n.track.duration_s);
   const canSkip = isMine || state.me.is_admin;
   $('btn-skip').hidden = !canSkip;
-  $('vote').hidden = canSkip;
-  if (!canSkip) {
+  // Everyone but the owner can vote, admins included (they can also force-skip).
+  $('vote').hidden = isMine;
+  if (!isMine) {
     const v = state.vote;
     const b = $('btn-vote');
+    // Only rotation members vote. aria-disabled (not disabled) keeps the button focusable so the hint is read.
+    const canVote = state.me.in_rotation;
     b.textContent = v.i_voted ? 'Retirer mon vote' : 'Voter pour passer';
     b.setAttribute('aria-pressed', String(v.i_voted));
-    b.classList.toggle('btn--on-blue', true);
+    b.setAttribute('aria-disabled', String(!canVote));
+    $('vote-hint').hidden = canVote;
     $('vote-count').textContent = `${v.count} / ${v.threshold}`;
     $('vote-voters').textContent = v.voters.length ? 'Ont voté : ' + v.voters.join(', ') : 'Personne n’a voté.';
   }
@@ -256,20 +395,20 @@ function renderStrips() {
 // --- shared bits: thumbnails, titles, "Ranger" buttons ---
 const trackRef = (t) => `${t.source}:${t.source_id}`;
 function thumbOf(t, small) {
-  const url = safeUrl(t.thumbnail_url), cls = small ? 'thumb thumb--sm' : 'thumb', px = small ? 40 : 48;
+  const url = safeImg(t.thumbnail_url), cls = small ? 'thumb thumb--sm' : 'thumb', px = small ? 40 : 48;
   return url ? h('img', { class: cls, src: url, alt: '', loading: 'lazy', width: px, height: px, referrerpolicy: 'no-referrer' })
-    : h('span', { class: `${cls} thumb--empty`, 'aria-hidden': 'true', text: t.source === 'sc' ? 'SC' : 'YT' });
+    : h('span', { class: `${cls} thumb--empty`, 'aria-hidden': 'true', text: String(t.source).toUpperCase() });
 }
 function titleOf(t) {
   const link = safeUrl(t.url);
   return link ? h('a', { href: link, target: '_blank', rel: 'noopener noreferrer', text: t.title }) : t.title;
 }
-function saveButton(t, key) {
+function saveButton(t, key, ref = trackRef(t)) {
   const b = h('button', {
     type: 'button', class: 'btn btn--small btn--quiet', 'data-focus': key, 'aria-haspopup': 'menu',
     'aria-label': `Ranger ${t.title} dans un dossier`, text: 'Ranger',
   });
-  b.addEventListener('click', () => openSaveMenu(b, trackRef(t)));
+  b.addEventListener('click', () => openSaveMenu(b, ref));
   return b;
 }
 
@@ -386,8 +525,8 @@ function dropZone(el, accept, onDrop) {
     const d = drag; drag = null; onDrop(d);
   });
 }
-dropZone(document.querySelector('.panel--queue'), (d) => d.kind === 'item' || d.kind === 'folder',
-  (d) => toQueue(d.fid, d.kind === 'item' ? d.entry : undefined));
+dropZone(document.querySelector('.panel--queue'), (d) => ['item', 'folder', 'result'].includes(d.kind),
+  (d) => (d.kind === 'result' ? addByKey(d.ref) : toQueue(d.fid, d.kind === 'item' ? d.entry : undefined)));
 dragSource($('onair-text'), () => state?.now && { kind: 'track', ref: trackRef(state.now.track) });
 
 // --- save menu ("Ranger dans…") ---
@@ -529,7 +668,7 @@ function folderNode(f) {
       h('span', { class: 'folder__count', text: plural(f.items.length, 'morceau', 'morceaux') })));
   dragSource(head, { kind: 'folder', fid: f.id });
   li.append(head);
-  dropZone(li, (d) => d.kind === 'track', (d) => saveTrack(f, d.ref));
+  dropZone(li, (d) => d.kind === 'track' || d.kind === 'result', (d) => saveTrack(f, d.ref));
   if (!open) return li;
 
   const err = ferrors.get(f.id);
@@ -585,6 +724,8 @@ $('folder-new').addEventListener('click', async () => {
   const name = await nameDialog('Nouveau dossier', 'Créer', '');
   if (name) createFolder(name, (f) => setOpen(f.id, true));
 });
+
+renderSearch();
 
 // --- progress, ticking locally ---
 function expectedPos() {

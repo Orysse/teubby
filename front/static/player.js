@@ -7,11 +7,12 @@ const YT_ERRORS = [2, 5, 100, 101, 150, 153];
 const stage = $('stage');
 const ytHolder = Object.assign(document.createElement('div'), { hidden: true });
 const scHolder = Object.assign(document.createElement('div'), { hidden: true });
-stage.append(ytHolder, scHolder);
+const ndHolder = Object.assign(document.createElement('div'), { hidden: true, className: 'kiosk__cover' });
+stage.append(ytHolder, scHolder, ndHolder);
 
 let cur = null;   // {play_id, source, source_id, start_s, status: 'loading'|'playing'|'ended', pos, dur, title, author}
 let room = null;  // last `state` received
-let yt = null, ytLoading = null, sc = null;
+let yt = null, ytLoading = null, sc = null, au = null; // au: the <audio> of a Navidrome track
 const scripts = {};
 
 function loadScript(src) {
@@ -63,8 +64,8 @@ function play(m) {
   halt(true);
   const c = cur = { play_id: m.play_id, source: m.source, source_id: m.source_id, start_s: m.start_s || 0, status: 'loading', pos: m.start_s || 0, dur: 0, title: '', author: '' };
   $('idle-msg').textContent = 'Chargement…';
-  const run = m.source === 'yt' ? ytPlay : m.source === 'sc' ? scPlay : null;
-  if (!run) return fail(c, m.source === 'yt' ? 5 : 'sc_error');
+  const run = { yt: ytPlay, sc: scPlay, nd: ndPlay }[m.source];
+  if (!run) return fail(c, 'unsupported_source');
   run(c).catch(() => { /* API script blocked or offline: the server's start timeout recovers */ });
   // Autoplay with sound blocked (no user gesture yet): offer a click; one click unlocks the whole page session.
   setTimeout(() => { if (cur === c && c.status === 'loading') $('idle-start').hidden = false; }, 4000);
@@ -76,6 +77,8 @@ function halt(keepCur) {
   try { yt?.stopVideo(); } catch { /* player not ready */ }
   ytHolder.hidden = true;
   scHolder.replaceChildren(); scHolder.hidden = true; sc = null;
+  if (au) { const a = au; au = null; a.pause(); a.removeAttribute('src'); a.load(); } // au = null first: late events are ignored
+  ndHolder.replaceChildren(); ndHolder.hidden = true;
   $('bar').hidden = true;
   $('idle').hidden = false;
   $('idle-start').hidden = true;
@@ -106,7 +109,8 @@ function fail(c, code) {
   $('idle-msg').textContent = "En attente d'un morceau";
 }
 function position(c) {
-  if (c.source === 'yt') { try { const t = yt.getCurrentTime(); if (Number.isFinite(t)) c.pos = t; } catch { /* not ready */ } }
+  if (c.source === 'nd') { if (au) c.pos = au.currentTime; }
+  else if (c.source === 'yt') { try { const t = yt.getCurrentTime(); if (Number.isFinite(t)) c.pos = t; } catch { /* not ready */ } }
   return c.pos;
 }
 
@@ -169,14 +173,48 @@ async function scPlay(c) {
   w.bind(E.ERROR, () => live() && fail(c, 'sc_error'));
 }
 
+// --- Navidrome: a plain <audio> on the same-origin stream, no controls ---
+const ND = { img: null, title: null, by: null };
+function ndPlay(c) {
+  const a = au = new Audio(), live = () => cur === c && au === a;
+  const cover = Object.assign(document.createElement('img'), { alt: '', hidden: true });
+  ND.img = cover; ND.title = Object.assign(document.createElement('p'), { className: 'kiosk__cover-title' });
+  ND.by = Object.assign(document.createElement('p'), { className: 'kiosk__cover-by' });
+  ndHolder.replaceChildren(cover, ND.title, ND.by); ndHolder.hidden = false;
+  a.controls = false; a.preload = 'auto';
+  a.addEventListener('loadedmetadata', () => {
+    if (!live()) return;
+    if (Number.isFinite(a.duration)) c.dur = a.duration;
+    if (c.start_s > 0) a.currentTime = c.start_s;
+  }, { once: true });
+  a.addEventListener('playing', () => live() && started(c));
+  a.addEventListener('ended', () => live() && ended(c));
+  a.addEventListener('error', () => live() && fail(c, 'nd_error'));
+  a.src = '/api/nd/stream/' + encodeURIComponent(c.source_id);
+  return a.play(); // a rejection (autoplay blocked) lands in play()'s catch; the "Activer le son" button retries
+}
+// The audio element has no tags: cover, title and uploader come from the room state.
+function drawNd(c, n) {
+  const t = n?.track;
+  if (!t) return;
+  c.title = t.title; c.author = t.uploader;
+  if (!(c.dur > 0)) c.dur = t.duration_s || 0;
+  const src = /^\/api\/nd\/cover\//.test(t.thumbnail_url || '') ? t.thumbnail_url : '';
+  if (src && ND.img.getAttribute('src') !== src) ND.img.src = src;
+  ND.img.hidden = !src;
+  if (ND.title.textContent !== t.title) ND.title.textContent = t.title;
+  if (ND.by.textContent !== t.uploader) ND.by.textContent = t.uploader;
+}
+
 // --- bar and progress ---
 function drawBar() {
   const c = cur;
   if (!c || c.status !== 'playing') return;
+  const n = room?.now?.play_id === c.play_id ? room.now : null;
+  if (c.source === 'nd') drawNd(c, n);
   const t = $('bar-title');
   t.textContent = c.title || 'Lecture en cours';
   if (c.author) t.append(Object.assign(document.createElement('span'), { textContent: c.author }));
-  const n = room?.now?.play_id === c.play_id ? room.now : null;
   if (n) t.prepend(Object.assign(document.createElement('strong'), { textContent: n.owner.name + ' · ' }));
   const next = room?.rotation?.[0]?.name;
   $('bar-next').hidden = !next;
@@ -189,5 +227,5 @@ setInterval(() => { if (cur?.status === 'playing') send({ type: 'progress', play
 $('idle-start').addEventListener('click', () => {
   $('idle-start').hidden = true;
   if (!cur || cur.status !== 'loading') return;
-  try { if (cur.source === 'yt') yt?.playVideo(); else sc?.play(); } catch { /* player not ready: the next play autoplays now that the page has a gesture */ }
+  try { if (cur.source === 'yt') yt?.playVideo(); else if (cur.source === 'nd') au?.play().catch(() => {}); else sc?.play(); } catch { /* player not ready: the next play autoplays now that the page has a gesture */ }
 });
