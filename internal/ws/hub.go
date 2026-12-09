@@ -124,6 +124,9 @@ func (h *Hub) serve(w http.ResponseWriter, r *http.Request, kind string) {
 	c.cancel = cancel
 	h.register(c)
 	defer h.unregister(c)
+	if kind == auth.KindUser {
+		h.sendFolders(ctx, c.user.Sub, c)
+	}
 	go h.writeLoop(ctx, c)
 	go h.pingLoop(ctx, c)
 	h.readLoop(ctx, c)
@@ -248,20 +251,10 @@ func (h *Hub) handleClient(ctx context.Context, c *conn, msg any) {
 	var reqID string
 	switch m := msg.(type) {
 	case *QueueAdd:
-		// At most one yt-dlp call per user; it runs outside the read
-		// loop so pongs and other commands keep flowing.
-		h.mu.Lock()
-		busy := h.adding[sub]
-		h.adding[sub] = true
-		h.mu.Unlock()
-		if busy {
-			h.sendError(c, m.RequestID, room.ErrBusy)
-			return
-		}
-		go func() {
-			defer func() { h.mu.Lock(); delete(h.adding, sub); h.mu.Unlock() }()
-			h.add(ctx, c, m)
-		}()
+		h.exclusive(c, m.RequestID, func() { h.add(ctx, c, m) })
+		return
+	case *FolderCmd:
+		h.handleFolder(ctx, c, m)
 		return
 	case *QueueRemove:
 		cmd, reqID = room.RemoveItem{Sub: sub, IsAdmin: isAdmin, ItemID: m.ItemID}, m.RequestID
@@ -293,11 +286,30 @@ func (h *Hub) handleClient(ctx context.Context, c *conn, msg any) {
 	}
 }
 
-func (h *Hub) add(ctx context.Context, c *conn, m *QueueAdd) {
-	ref, err := track.Parse(m.URL)
-	if err != nil {
-		h.sendError(c, m.RequestID, err)
+// exclusive runs fn in the background unless this user already has an add
+// (queue.add or folder.add by url) in flight: at most one yt-dlp call per user.
+// It runs outside the read loop so pongs and other commands keep flowing.
+func (h *Hub) exclusive(c *conn, reqID string, fn func()) {
+	sub := c.user.Sub
+	h.mu.Lock()
+	busy := h.adding[sub]
+	h.adding[sub] = true
+	h.mu.Unlock()
+	if busy {
+		h.sendError(c, reqID, room.ErrBusy)
 		return
+	}
+	go func() {
+		defer func() { h.mu.Lock(); delete(h.adding, sub); h.mu.Unlock() }()
+		fn()
+	}()
+}
+
+// resolve validates a URL and returns its track metadata, from the cache when fresh.
+func (h *Hub) resolve(ctx context.Context, rawURL string) (store.Track, error) {
+	ref, err := track.Parse(rawURL)
+	if err != nil {
+		return store.Track{}, err
 	}
 	var t store.Track
 	if ref.Source == "yt" {
@@ -305,10 +317,16 @@ func (h *Hub) add(ctx context.Context, c *conn, m *QueueAdd) {
 	}
 	// shortcut: SoundCloud is never cached (its key needs yt-dlp), cache by permalink if SC adds get slow.
 	if ref.Source != "yt" || err != nil || h.Now().Sub(time.Unix(t.FetchedAt, 0)) > trackCacheTTL {
-		if t, err = h.Resolver.Metadata(ctx, ref); err != nil {
-			h.sendError(c, m.RequestID, err)
-			return
-		}
+		return h.Resolver.Metadata(ctx, ref)
+	}
+	return t, nil
+}
+
+func (h *Hub) add(ctx context.Context, c *conn, m *QueueAdd) {
+	t, err := h.resolve(ctx, m.URL)
+	if err != nil {
+		h.sendError(c, m.RequestID, err)
+		return
 	}
 	if err := h.Room.Do(ctx, room.AddItem{Sub: c.user.Sub, Name: c.user.Name, Track: t}); err != nil {
 		h.sendError(c, m.RequestID, err)
@@ -390,6 +408,11 @@ var errorCodes = []struct {
 	{room.ErrForbidden, "forbidden", "action non autorisée"},
 	{room.ErrVoteNotAllowed, "vote_not_allowed", "vote impossible"},
 	{room.ErrBusy, "busy", "occupé, réessaie dans un instant"},
+	{store.ErrNotFound, "not_found", "introuvable"},
+	{store.ErrFolderLimit, "folder_limit", "trop de dossiers"},
+	{store.ErrFolderFull, "folder_full", "ce dossier est plein"},
+	{store.ErrNameTaken, "name_taken", "un dossier porte déjà ce nom"},
+	{store.ErrInvalidName, "invalid_name", "nom de dossier invalide (1 à 40 caractères, sans caractère de contrôle)"},
 }
 
 func errorMsg(reqID string, err error) ErrorMsg {
@@ -437,7 +460,12 @@ func (h *Hub) stateFor(u store.User, s room.Snapshot) State {
 		st.Me.GraceRemainingS = &secs
 	}
 	for _, m := range s.Rotation {
-		st.Rotation = append(st.Rotation, RotationEntry{m.Sub, m.Name, m.QueueLen})
+		e := RotationEntry{Sub: m.Sub, Name: m.Name, QueueLen: m.QueueLen}
+		if q := s.Queues[m.Sub]; len(q) > 0 { // snapshot already holds every queue: only the head is exposed
+			v := trackView(q[0].Track)
+			e.Next = &v
+		}
+		st.Rotation = append(st.Rotation, e)
 		st.Me.InRotation = st.Me.InRotation || m.Sub == u.Sub
 	}
 	for _, it := range s.Queues[u.Sub] {

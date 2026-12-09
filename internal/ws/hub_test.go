@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -44,13 +45,18 @@ type env struct {
 	now  time.Time
 }
 
-func newEnv(t *testing.T) *env {
+func newEnv(t *testing.T) *env { return newEnvCfg(t, nil) }
+
+func newEnvCfg(t *testing.T, tweak func(*config.Config)) *env {
 	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := config.Config{PublicOrigin: origin, PublicHost: "localhost:8080", PresenceGrace: time.Minute, VoteRatio: 0.5, VoteMin: 2,
-		StartTimeout: time.Minute, StallTimeout: time.Minute, FailureBreaker: 3, PlayerReload: time.Hour, LongTrackWarn: 600 * time.Second, MaxQueue: 30}
+		StartTimeout: time.Minute, StallTimeout: time.Minute, FailureBreaker: 3, PlayerReload: time.Hour, LongTrackWarn: 600 * time.Second, MaxQueue: 30, MaxFolders: 20, MaxFolderItems: 200}
+	if tweak != nil {
+		tweak(&cfg)
+	}
 	e := &env{st: st, now: time.Now()}
 	e.sess = &auth.Sessions{Store: st, Cfg: cfg, Now: func() time.Time { return e.now }}
 	e.hub = NewHub(cfg, st, e.sess, fakeResolver{})
@@ -345,3 +351,134 @@ func TestDecode(t *testing.T) {
 		t.Fatal("object code accepted")
 	}
 }
+
+func TestRotationNext(t *testing.T) {
+	e := newEnv(t)
+	c := e.mustDial(t, "/ws/client", e.userCookie(t, "alice"))
+	readType(t, c, "state")
+	send(t, c, `{"v":1,"type":"queue.add","request_id":"1","url":"https://youtu.be/dQw4w9WgXcQ"}`)
+	for len(readType(t, c, "state")["my_queue"].([]any)) != 1 { // one add at a time per user
+	}
+	send(t, c, `{"v":1,"type":"queue.add","request_id":"2","url":"https://youtu.be/aaaaaaaaaaa"}`)
+	for {
+		st := readType(t, c, "state")
+		rot := st["rotation"].([]any)
+		if len(rot) == 1 && rot[0].(map[string]any)["queue_len"] == float64(2) {
+			next := rot[0].(map[string]any)["next"].(map[string]any)
+			if next["source"] != "yt" || next["source_id"] != "dQw4w9WgXcQ" || next["duration_s"] != float64(700) {
+				t.Fatalf("next %v", next)
+			}
+			return
+		}
+	}
+}
+
+// folders reads until a folders message satisfying ok arrives.
+func readFolders(t *testing.T, c *websocket.Conn, ok func([]any) bool) []any {
+	t.Helper()
+	for {
+		if fs := readType(t, c, "folders")["folders"].([]any); ok(fs) {
+			return fs
+		}
+	}
+}
+
+func TestFolders(t *testing.T) {
+	send := func(t *testing.T, c *websocket.Conn, msg string) { // the server drops sockets above 10 messages per second
+		t.Helper()
+		send(t, c, msg)
+		time.Sleep(150 * time.Millisecond)
+	}
+	e := newEnvCfg(t, func(c *config.Config) { c.MaxQueue = 2 })
+	c := e.mustDial(t, "/ws/client", e.userCookie(t, "alice"))
+	c2 := e.mustDial(t, "/ws/client", e.userCookie(t, "alice")) // second tab
+	if fs := readType(t, c, "folders")["folders"].([]any); len(fs) != 0 {
+		t.Fatalf("%v", fs)
+	}
+	send(t, c, `{"v":1,"type":"folder.create","request_id":"1","name":" Chill "}`)
+	fs := readFolders(t, c2, func(fs []any) bool { return len(fs) == 1 }) // the other tab is told too
+	f := fs[0].(map[string]any)
+	fid := int64(f["id"].(float64))
+	if f["name"] != "Chill" || len(f["items"].([]any)) != 0 {
+		t.Fatalf("%v", f)
+	}
+	send(t, c, `{"v":1,"type":"folder.create","request_id":"2","name":"Chill"}`)
+	if m := readType(t, c, "error"); m["code"] != "name_taken" || m["request_id"] != "2" {
+		t.Fatalf("%v", m)
+	}
+	send(t, c, `{"v":1,"type":"folder.create","request_id":"3","name":"  "}`)
+	if m := readType(t, c, "error"); m["code"] != "invalid_name" {
+		t.Fatalf("%v", m)
+	}
+
+	fadd := func(rest string) string {
+		return `{"v":1,"type":"folder.add","request_id":"a","folder_id":` + itoa(fid) + `,` + rest + `}`
+	}
+	send(t, c, fadd(`"track":"yt:nope"`))
+	if m := readType(t, c, "error"); m["code"] != "not_found" {
+		t.Fatalf("unknown track: %v", m)
+	}
+	send(t, c, fadd(`"track":"yt:x","url":"https://youtu.be/dQw4w9WgXcQ"`))
+	if m := readType(t, c, "error"); m["code"] != "bad_request" {
+		t.Fatalf("both: %v", m)
+	}
+	send(t, c, fadd(`"x":1`))
+	if m := readType(t, c, "error"); m["code"] != "bad_request" {
+		t.Fatalf("neither: %v", m)
+	}
+	send(t, c, fadd(`"url":"https://evil.example/x"`))
+	if m := readType(t, c, "error"); m["code"] != "invalid_url" {
+		t.Fatalf("bad url: %v", m)
+	}
+	for _, u := range []string{"dQw4w9WgXcQ", "dQw4w9WgXcQ", "aaaaaaaaaaa", "bbbbbbbbbbb"} { // 2nd is a duplicate
+		send(t, c, fadd(`"url":"https://youtu.be/`+u+`"`))
+	}
+	fs = readFolders(t, c, func(fs []any) bool { return len(fs[0].(map[string]any)["items"].([]any)) == 3 })
+	items := fs[0].(map[string]any)["items"].([]any)
+	first := items[0].(map[string]any)
+	if tr := first["track"].(map[string]any); tr["source_id"] != "dQw4w9WgXcQ" || tr["duration_s"] != float64(700) || tr["source"] != "yt" {
+		t.Fatalf("%v", first)
+	}
+	// by track key: the track is now in the tracks table
+	send(t, c, fadd(`"track":"yt:dQw4w9WgXcQ"`))
+	readType(t, c, "folders")
+
+	// to_queue: one entry, then the whole folder against a queue limit of 2
+	entry := func(i int) string { return itoa(int64(items[i].(map[string]any)["entry_id"].(float64))) }
+	send(t, c, `{"v":1,"type":"folder.to_queue","request_id":"q","folder_id":`+itoa(fid)+`,"entry_id":`+entry(2)+`}`)
+	readQueue := func(n int) {
+		for len(readType(t, c, "state")["my_queue"].([]any)) != n {
+		}
+	}
+	readQueue(1)
+	send(t, c, `{"v":1,"type":"folder.to_queue","request_id":"q","folder_id":`+itoa(fid)+`}`)
+	if m := readType(t, c, "notice"); m["level"] != "info" || m["message"] != "1 morceau(x) ajouté(s) à ta file (file pleine)" {
+		t.Fatalf("%v", m)
+	}
+	send(t, c, `{"v":1,"type":"folder.to_queue","request_id":"q2","folder_id":`+itoa(fid)+`}`)
+	if m := readType(t, c, "error"); m["code"] != "queue_full" || m["request_id"] != "q2" {
+		t.Fatalf("%v", m)
+	}
+
+	// another user cannot touch alice's folder
+	b := e.mustDial(t, "/ws/client", e.userCookie(t, "bob"))
+	for _, cmd := range []string{
+		`{"v":1,"type":"folder.rename","request_id":"x","folder_id":FID,"name":"Mine"}`,
+		`{"v":1,"type":"folder.delete","request_id":"x","folder_id":FID}`,
+		`{"v":1,"type":"folder.remove","request_id":"x","folder_id":FID,"entry_id":` + entry(0) + `}`,
+		`{"v":1,"type":"folder.add","request_id":"x","folder_id":FID,"track":"yt:dQw4w9WgXcQ"}`,
+		`{"v":1,"type":"folder.to_queue","request_id":"x","folder_id":FID}`,
+	} {
+		send(t, b, strings.ReplaceAll(cmd, "FID", itoa(fid)))
+		if m := readType(t, b, "error"); m["code"] != "not_found" || m["request_id"] != "x" {
+			t.Fatalf("%s: %v", cmd, m)
+		}
+	}
+
+	send(t, c, `{"v":1,"type":"folder.remove","request_id":"r","folder_id":`+itoa(fid)+`,"entry_id":`+entry(0)+`}`)
+	readFolders(t, c, func(fs []any) bool { return len(fs[0].(map[string]any)["items"].([]any)) == 2 })
+	send(t, c, `{"v":1,"type":"folder.delete","request_id":"d","folder_id":`+itoa(fid)+`}`)
+	readFolders(t, c2, func(fs []any) bool { return len(fs) == 0 })
+}
+
+func itoa(n int64) string { return strconv.FormatInt(n, 10) }

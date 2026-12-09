@@ -66,7 +66,8 @@ The room PC stays on NixOS:
 | `TEUBBY_PLAYER_RELOAD` | `4h` | player page reload interval |
 | `TEUBBY_LONG_TRACK_WARN` | `600s` | warning when a track is added |
 | `TEUBBY_MAX_QUEUE` | `30` | per person |
-| `TEUBBY_PLAYS_RETENTION` | `2160h` | play history (90 days) |
+| `TEUBBY_MAX_FOLDERS` / `TEUBBY_MAX_FOLDER_ITEMS` | `20` / `200` | personal folders per person / saved tracks per folder |
+| `TEUBBY_PLAYS_RETENTION` | `2160h` | play history (90 days). Tracks themselves are never purged: folders keep referencing them |
 
 ## "The music stopped"
 

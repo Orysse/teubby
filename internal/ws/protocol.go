@@ -56,9 +56,10 @@ type NowView struct {
 }
 
 type RotationEntry struct {
-	Sub      string `json:"sub"`
-	Name     string `json:"name"`
-	QueueLen int    `json:"queue_len"`
+	Sub      string     `json:"sub"`
+	Name     string     `json:"name"`
+	QueueLen int        `json:"queue_len"`
+	Next     *TrackView `json:"next"` // head of that person's queue, null if empty
 }
 
 type QueueEntry struct {
@@ -95,6 +96,22 @@ type NoticeMsg struct {
 	Level   string `json:"level"`
 	Code    string `json:"code"`
 	Message string `json:"message"`
+}
+
+type FolderItemView struct {
+	EntryID int64     `json:"entry_id"`
+	Track   TrackView `json:"track"`
+}
+
+type FolderView struct {
+	ID    int64            `json:"id"`
+	Name  string           `json:"name"`
+	Items []FolderItemView `json:"items"`
+}
+
+type FoldersMsg struct {
+	Header
+	Folders []FolderView `json:"folders"`
 }
 
 type ErrorMsg struct {
@@ -135,6 +152,17 @@ type ClearQueue struct {
 	Header
 	RequestID string `json:"request_id,omitempty"`
 	UserSub   string `json:"user_sub"`
+}
+
+// FolderCmd is every folder.* command; the hub checks which fields each one needs.
+type FolderCmd struct {
+	Header
+	RequestID string `json:"request_id,omitempty"`
+	FolderID  int64  `json:"folder_id,omitempty"`
+	EntryID   int64  `json:"entry_id,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Track     string `json:"track,omitempty"` // "<source>:<source_id>"
+	URL       string `json:"url,omitempty"`
 }
 
 // --- server -> player ---
@@ -189,6 +217,12 @@ var clientTypes = map[string]func() any{
 	"admin.pause":       func() any { return &BareCmd{} },
 	"admin.resume":      func() any { return &BareCmd{} },
 	"admin.clear_queue": func() any { return &ClearQueue{} },
+	"folder.create":     func() any { return &FolderCmd{} },
+	"folder.rename":     func() any { return &FolderCmd{} },
+	"folder.delete":     func() any { return &FolderCmd{} },
+	"folder.add":        func() any { return &FolderCmd{} },
+	"folder.remove":     func() any { return &FolderCmd{} },
+	"folder.to_queue":   func() any { return &FolderCmd{} },
 }
 
 var playerTypes = map[string]func() any{

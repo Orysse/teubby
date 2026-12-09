@@ -80,22 +80,31 @@ Sent on connection and after every change. Always render the last `state` receiv
  "now":{"play_id":"9f2c…32 hex","owner":{"sub":"bob","name":"Bob"},"position_s":42.5,"position_at":1765299998000,
         "track":{"source":"yt","source_id":"dQw4w9WgXcQ","title":"…","uploader":"…","duration_s":213,
                  "thumbnail_url":"https://i.ytimg.com/…","url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ"}},
- "rotation":[{"sub":"chloe","name":"Chloé","queue_len":2},{"sub":"alice","name":"Alice","queue_len":1}],
+ "rotation":[{"sub":"chloe","name":"Chloé","queue_len":2,"next":{"source":"sc","source_id":"1234","title":"…","uploader":"…","duration_s":240,"thumbnail_url":"","url":"…"}},
+             {"sub":"alice","name":"Alice","queue_len":0,"next":null}],
  "my_queue":[{"item_id":12,"track":{"source":"yt","source_id":"…","title":"…","uploader":"…","duration_s":180,"thumbnail_url":"","url":"…"}}],
  "vote":{"count":1,"threshold":4,"voters":["Chloé"],"i_voted":false},
  "room":{"paused":false,"player_online":true,"player_stalled":false}}
 ```
 - `now` is `null` when nothing plays. `rotation` is in play order: the first entry is served next.
+- `rotation[].next` is the head of that person's queue (same shape as `now.track` and `my_queue[].track`), or `null` when their queue is empty. The page computes ETAs itself from `duration_s`. The player's `state` carries it too.
 - "dans N morceaux": count the members before you in `rotation`, plus 1 if `now` is not yours.
 - `me.grace_remaining_s` only appears while the server counts you as disconnected.
 - `vote.voters` holds display names.
 - Mirror position: `now.position_s + (server_time − now.position_at)/1000`. Correct for the gap between your clock and `server_time` when you receive the message, and seek again when you drift by more than 2 s.
 
+### `folders`
+Sent on connection, then to every connection of the user (all tabs) after each `folder.*` command that succeeds, except `folder.to_queue`. It is the user's own folders, ordered by position, and carries the whole list each time.
+```json
+{"v":1,"type":"folders","folders":[{"id":1,"name":"Chill","items":[{"entry_id":5,"track":{"source":"yt","source_id":"dQw4w9WgXcQ","title":"…","uploader":"…","duration_s":213,"thumbnail_url":"…","url":"…"}}]}]}
+```
+Folders are private and are not room state. Limits: 20 folders per user and 200 items per folder (`TEUBBY_MAX_FOLDERS`, `TEUBBY_MAX_FOLDER_ITEMS`); a name is trimmed, 1 to 40 characters, with no control character, and unique per user. Saved tracks are never purged from the database.
+
 ### `notice`
 ```json
 {"v":1,"type":"notice","level":"warn","code":"queue_cleared","message":"ta file a été vidée"}
 ```
-`level`: `info`, `warn` or `error`. Codes: `track_failed` (to the owner), `queue_cleared` (to the person; delivered at the next connection if they were away), `player_stalled` and `breaker_tripped` (connected admins), `long_track` (the sender, after adding a track over 10 min).
+`level`: `info`, `warn` or `error`. Codes: `track_failed` (to the owner), `queue_cleared` (to the person; delivered at the next connection if they were away), `player_stalled` and `breaker_tripped` (connected admins), `long_track` (the sender, after adding a track over 10 min), `folder_queued` (level `info`, reply to `folder.to_queue` without `entry_id`: how many tracks were added).
 
 ### `error`
 Reply to a command that failed. `request_id` echoes the command's `request_id` (empty if there was none).
@@ -111,18 +120,23 @@ Reply to a command that failed. `request_id` echoes the command's `request_id` (
 | no duration, video unavailable | `unavailable` |
 | SoundCloud preview only | `preview_only` |
 | yt-dlp timeout or broken | `resolver_unavailable` |
-| queue limit (30) | `queue_full` |
+| queue limit (30), also for `folder.to_queue` when nothing could be added | `queue_full` |
 | unknown item or stale `play_id` | `not_found` |
 | missing rights | `forbidden` |
 | vote impossible (owner, too few people present) | `vote_not_allowed` |
-| server busy, or a `queue.add` already running on this socket | `busy` |
+| server busy, or a `queue.add` or `folder.add` by `url` already running for this user | `busy` |
 | protocol version | `incompatible_version` |
 | malformed or unknown message | `bad_request` |
+| a folder command on a missing folder or entry, or another user's folder; `folder.add` with an unknown `track` | `not_found` |
+| 20 folders already | `folder_limit` |
+| 200 items already in the folder | `folder_full` |
+| the user already has a folder with this name | `name_taken` |
+| folder name empty, over 40 characters or with control characters | `invalid_name` |
 | database write failed | `internal_error` |
 
 ## Client → server
 
-`request_id` is a free string chosen by the page. It is required on `queue.add` and `queue.remove` and optional elsewhere.
+`request_id` is a free string chosen by the page. It is required on `queue.add` and `queue.remove` and optional elsewhere (it is echoed in `error`).
 
 | `type` | Example | Rights |
 |---|---|---|
@@ -135,8 +149,16 @@ Reply to a command that failed. `request_id` echoes the command's `request_id` (
 | `admin.pause` | `{"v":1,"type":"admin.pause"}` | admin |
 | `admin.resume` | `{"v":1,"type":"admin.resume"}` | admin (also resets the failure breaker) |
 | `admin.clear_queue` | `{"v":1,"type":"admin.clear_queue","user_sub":"bob"}` | admin |
+| `folder.create` | `{"v":1,"type":"folder.create","name":"Chill"}` | any user (own folders) |
+| `folder.rename` | `{"v":1,"type":"folder.rename","folder_id":1,"name":"Calme"}` | folder owner |
+| `folder.delete` | `{"v":1,"type":"folder.delete","folder_id":1}` | folder owner |
+| `folder.add` | `{"v":1,"type":"folder.add","folder_id":1,"track":"yt:dQw4w9WgXcQ"}` or `…,"url":"https://youtu.be/dQw4w9WgXcQ"}` | folder owner |
+| `folder.remove` | `{"v":1,"type":"folder.remove","folder_id":1,"entry_id":5}` | folder owner |
+| `folder.to_queue` | `{"v":1,"type":"folder.to_queue","folder_id":1,"entry_id":5}` or without `entry_id` | folder owner |
 
-Success has no direct reply: the next `state` shows the result. `queue.add` can take up to 20 s, because yt-dlp runs then.
+Success has no direct reply: the next `state` shows the result. Folder commands are answered by a `folders` message instead. `queue.add` (and `folder.add` by `url`) can take up to 20 s, because yt-dlp runs then.
+
+`folder.add` takes exactly one of `track` (`"<source>:<source_id>"`, which must already be known to the server, like the current track, a queue item or a rotation `next`; otherwise `not_found`) or `url` (validated and resolved like `queue.add`, same error codes, and it shares its one-at-a-time-per-user rule). Saving a track already in the folder succeeds and changes nothing. `folder.to_queue` goes through the same path as `queue.add` (queue limit, rotation, persistence): with an `entry_id` it adds that track; without, it adds the whole folder in order until the queue is full and replies with a `folder_queued` notice. Another user's folder is reported as `not_found`. `queue.add` can take up to 20 s, because yt-dlp runs then.
 
 ## Server → player
 

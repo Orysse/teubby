@@ -34,6 +34,8 @@ type Config struct {
 	PlayerReload     time.Duration
 	LongTrackWarn    time.Duration
 	MaxQueue         int
+	MaxFolders       int // per user
+	MaxFolderItems   int // per folder
 	PlaysRetention   time.Duration
 }
 
@@ -111,6 +113,8 @@ func Load() (Config, error) {
 	c.PlayerReload = dur("TEUBBY_PLAYER_RELOAD", "4h")
 	c.LongTrackWarn = dur("TEUBBY_LONG_TRACK_WARN", "600s")
 	c.MaxQueue = posInt("TEUBBY_MAX_QUEUE", "30")
+	c.MaxFolders = posInt("TEUBBY_MAX_FOLDERS", "20")
+	c.MaxFolderItems = posInt("TEUBBY_MAX_FOLDER_ITEMS", "200")
 	c.PlaysRetention = dur("TEUBBY_PLAYS_RETENTION", "2160h")
 	return c, errors.Join(errs...)
 }

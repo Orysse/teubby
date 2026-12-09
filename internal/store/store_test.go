@@ -205,3 +205,80 @@ func TestBackupRotation(t *testing.T) {
 		t.Fatal("overwrote existing backup")
 	}
 }
+
+func TestFoldersCRUDAndLimits(t *testing.T) {
+	s := open(t)
+	seed(t, s)
+	if err := s.UpsertUser(ctx, User{Sub: "b", Name: "B"}, 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"", "   ", string(make([]rune, 41)), "a\x00b", "a\nb"} {
+		if _, err := s.CreateFolder(ctx, "a", bad, 20, 1); !errors.Is(err, ErrInvalidName) {
+			t.Errorf("%q: %v", bad, err)
+		}
+	}
+	chill, err := s.CreateFolder(ctx, "a", "  Chill ", 2, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateFolder(ctx, "a", "Chill", 2, 1); !errors.Is(err, ErrNameTaken) {
+		t.Fatalf("duplicate name: %v", err)
+	}
+	if _, err := s.CreateFolder(ctx, "b", "Chill", 2, 1); err != nil { // names are per user
+		t.Fatal(err)
+	}
+	rock, err := s.CreateFolder(ctx, "a", "Rock", 2, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateFolder(ctx, "a", "Jazz", 2, 1); !errors.Is(err, ErrFolderLimit) {
+		t.Fatalf("folder limit: %v", err)
+	}
+	if err := s.RenameFolder(ctx, "a", rock, "Chill"); !errors.Is(err, ErrNameTaken) {
+		t.Fatalf("rename onto existing: %v", err)
+	}
+	if err := s.RenameFolder(ctx, "a", rock, "Metal"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RenameFolder(ctx, "b", rock, "X"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("rename foreign folder: %v", err)
+	}
+
+	for _, k := range []string{"yt:1", "yt:2", "yt:1"} { // the repeat is a no-op
+		if err := s.AddFolderItem(ctx, "a", chill, k, 2, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.AddFolderItem(ctx, "a", chill, "yt:3", 2, 1); !errors.Is(err, ErrFolderFull) {
+		t.Fatalf("item limit: %v", err)
+	}
+	if err := s.AddFolderItem(ctx, "b", chill, "yt:3", 2, 1); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("add to foreign folder: %v", err)
+	}
+	fs, err := s.Folders(ctx, "a")
+	if err != nil || len(fs) != 2 || fs[0].Name != "Chill" || fs[1].Name != "Metal" || len(fs[0].Items) != 2 ||
+		fs[0].Items[0].Track.Key != "yt:1" || fs[0].Items[1].Track.Key != "yt:2" || fs[1].Items == nil {
+		t.Fatalf("%+v %v", fs, err)
+	}
+	if err := s.RemoveFolderItem(ctx, "b", chill, fs[0].Items[0].ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("remove from foreign folder: %v", err)
+	}
+	if err := s.RemoveFolderItem(ctx, "a", chill, fs[0].Items[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteFolder(ctx, "b", chill); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("delete foreign folder: %v", err)
+	}
+	// a saved track cannot be deleted, a deleted folder takes its items along
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM tracks WHERE key = 'yt:2'`); err == nil {
+		t.Fatal("saved track deleted")
+	}
+	if err := s.DeleteFolder(ctx, "a", chill); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM folder_items`).Scan(&n)
+	if n != 0 {
+		t.Fatalf("%d orphan items", n)
+	}
+}
