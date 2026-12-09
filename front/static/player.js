@@ -33,6 +33,19 @@ function loadScript(src) {
   }
 }
 
+// --- front version: reload on a new deploy, never while a track plays ---
+const fetchVersion = () => fetch('/version.txt', { cache: 'no-store' }).then((r) => (r.ok ? r.text() : null)).then((t) => t?.trim() || null).catch(() => null);
+let baseline = fetchVersion(); // read once at load, without delaying the WebSocket
+async function checkVersion() {
+  const v = await fetchVersion(); // errors are ignored: null
+  if (!v) return;
+  const b = await baseline;
+  if (!b) { baseline = Promise.resolve(v); return; } // the load-time read failed: adopt the first good one
+  // Checked after the fetch: a play may have started meanwhile. The hello after the reload resyncs the server.
+  if (v !== b && (!cur || cur.status === 'ended')) location.reload();
+}
+setInterval(checkVersion, 5 * 60 * 1000);
+
 // --- websocket ---
 const ws = connect({
   path: '/ws/player',
@@ -46,7 +59,7 @@ const ws = connect({
   onMessage: (m) => {
     if (m.type === 'state') { room = m; drawBar(); }
     else if (m.type === 'play') play(m);
-    else if (m.type === 'stop') { if (!cur || !m.play_id || m.play_id === cur.play_id) halt(); }
+    else if (m.type === 'stop') { if (!cur || !m.play_id || m.play_id === cur.play_id) { halt(); checkVersion(); } }
     else if (m.type === 'reload') location.reload();
     else if (m.type === 'error' && m.code === 'incompatible_version') location.reload();
   },
@@ -100,6 +113,7 @@ function ended(c) {
   send({ type: 'ended', play_id: c.play_id });
   halt(true); // idle screen until the next play; cur stays for hello(ended)
   $('idle-msg').textContent = "En attente d'un morceau";
+  checkVersion();
 }
 function fail(c, code) {
   if (cur !== c || c.status === 'ended') return;
@@ -107,6 +121,7 @@ function fail(c, code) {
   c.status = 'ended';
   halt(true);
   $('idle-msg').textContent = "En attente d'un morceau";
+  checkVersion();
 }
 function position(c) {
   if (c.source === 'nd') { if (au) c.pos = au.currentTime; }

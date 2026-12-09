@@ -21,9 +21,16 @@ const ERRORS = {
   invalid_name: 'Le nom doit faire entre 1 et 40 caractères.',
   source_disabled: 'Navidrome n’est pas configuré.',
   nd_error: 'Navidrome ne répond pas. Réessaie.',
+  playlist_unavailable: 'Playlist privée, éditoriale ou générée : import impossible.',
+};
+// Codes whose meaning differs for playlist.import (source_disabled is Navidrome elsewhere).
+const IMPORT_ERRORS = {
+  invalid_url: "Ce lien n'est pas une playlist YouTube, Deezer ou Spotify.",
+  source_disabled: "Spotify n'est pas configuré.",
+  busy: 'Un import est déjà en cours.',
 };
 const FATAL = [4001, 4003];
-const MAX_QUEUE = 30, MAX_FOLDERS = 20;
+const MAX_QUEUE = 30, MAX_FOLDERS = 20, MAX_FOLDER_ITEMS = 200;
 
 let state = null;          // last `state` of the current connection
 let clockOffset = 0;       // server_time - Date.now(), measured when the state arrived
@@ -88,6 +95,19 @@ function confirmDialog(title, text, ok) {
   });
 }
 
+// --- front version: a discreet strip when a new one is deployed (no auto-reload on the client) ---
+const fetchVersion = () => fetch('/version.txt', { cache: 'no-store' }).then((r) => (r.ok ? r.text() : null)).then((t) => t?.trim() || null).catch(() => null);
+let baseline = fetchVersion(), newVersion = false;
+async function checkVersion() {
+  const v = await fetchVersion(); // errors are ignored: null
+  if (!v || newVersion) return;
+  const b = await baseline;
+  if (!b) baseline = Promise.resolve(v); // the load-time read failed: adopt the first good one
+  else if (v !== b) { newVersion = true; renderStrips(); }
+}
+setInterval(checkVersion, 5 * 60 * 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkVersion(); });
+
 // --- session: the back says which cookie we carry; the CSRF token is only for the logout form ---
 {
   const res = await fetch('/api/session', { credentials: 'same-origin', cache: 'no-store' }).catch(() => null);
@@ -104,13 +124,20 @@ function confirmDialog(title, text, ok) {
 const ws = connect({
   path: '/ws/client',
   fatal: FATAL,
-  onStatus: (s) => { conn = s; renderStrips(); renderStale(); },
+  onStatus: (s) => {
+    // Back after a drop: a running import is announced again by the server, or it ended while we were away.
+    if (s.state === 'open' && conn.state === 'retry') { jobs.clear(); renderImports(); }
+    if (s.state === 'open') checkVersion();
+    conn = s; renderStrips(); renderStale();
+  },
   onFatal: (code) => { fatalCode = code; renderStrips(); renderStale(); },
   onMessage: (m) => {
     if (m.type === 'state') onState(m);
     else if (m.type === 'notice') toast(m.message, m.level);
     else if (m.type === 'folders') onFolders(m);
     else if (m.type === 'search_results') onResults(m);
+    else if (m.type === 'import_progress') onImportProgress(m);
+    else if (m.type === 'import_done') onImportDone(m);
     else if (m.type === 'error') onError(m);
   },
 });
@@ -125,6 +152,7 @@ function onError(m) {
   const text = ERRORS[m.code] || m.message || 'Erreur.';
   if (afterCreate?.id === m.request_id) afterCreate = null;
   saves.delete(m.request_id);
+  if (imp?.id === m.request_id) { importFailed(IMPORT_ERRORS[m.code] || ERRORS[m.code] || m.message || 'Erreur.'); return; }
   const fp = [...fpending].find(([, p]) => p.id === m.request_id);
   if (fp) { ferrors.set(fp[0], text); endFolderAdd(fp[0], false); return; }
   if (search.dead.has(m.request_id)) return; // answer to a search we gave up on
@@ -191,12 +219,12 @@ $('add-form').addEventListener('submit', (ev) => {
   if (pending) return;
   const q = $('add-q').value.trim();
   if (!q) { showAddError('Écris un titre ou colle un lien pour continuer.'); $('add-q').focus(); return; }
-  if (isUrl(q)) { addLink(q); return; }
+  if (isUrl(q)) { const pl = playlistOf(q); if (pl) showChoice(pl, q); else addLink(q); return; }
   if (q.length > 100) { showAddError('Une recherche fait 100 caractères au maximum.'); $('add-q').focus(); return; }
   showAddError('');
   runSearch(search.active, q, true);
 });
-$('add-q').addEventListener('input', () => { if (!pending) { showAddError(''); syncAddBtn(); } });
+$('add-q').addEventListener('input', () => { hideChoice(); if (!pending) { showAddError(''); syncAddBtn(); } });
 
 // Search runs only on submit or tab switch (yt-dlp is expensive), never per keystroke.
 function runSearch(src, q, force) {
@@ -389,6 +417,7 @@ function renderStrips() {
     else if (state.room.player_stalled) msgs.push(['warn', 'Le lecteur ne répond plus depuis un moment.']);
     if (state.room.paused) msgs.push(['info', 'Lecture en pause par un admin.']);
   }
+  if (newVersion) msgs.push(['info', 'Nouvelle version disponible — ', h('button', { type: 'button', class: 'btn btn--small btn--quiet', 'data-focus': 'reload', text: 'Recharger', onclick: () => location.reload() })]);
   fill($('strips'), msgs.map(([lvl, text, extra]) => h('p', { class: `strip strip--${lvl}` }, text, extra)));
 }
 
@@ -668,6 +697,7 @@ function folderNode(f) {
       h('span', { class: 'folder__count', text: plural(f.items.length, 'morceau', 'morceaux') })));
   dragSource(head, { kind: 'folder', fid: f.id });
   li.append(head);
+  for (const [id, r] of reports) if (r.folder_id === f.id) li.append(reportNode(id, r));
   dropZone(li, (d) => d.kind === 'track' || d.kind === 'result', (d) => saveTrack(f, d.ref));
   if (!open) return li;
 
@@ -725,7 +755,145 @@ $('folder-new').addEventListener('click', async () => {
   if (name) createFolder(name, (f) => setOpen(f.id, true));
 });
 
+// --- playlist import ---
+const jobs = new Map();       // job_id -> last import_progress; every message is applied by job_id, so tabs and replays are idempotent
+const finished = new Set();   // job_ids already closed: late progress and a second import_done are ignored
+const cancelling = new Set(); // job_ids with a cancel sent
+const reports = new Map();    // job_id -> {folder_id, name, unmatched, open}: "Non trouvés" lists, kept until dismissed
+let imp = null;               // {id, from, url, timer}: playlist.import sent, no progress or error yet
+
+// A playlist link, not a single track: {kind: 'playlist' | 'both' (video + playlist), url: what to import}.
+function playlistOf(raw) {
+  let u; try { u = new URL(raw); } catch { return null; }
+  const host = u.hostname.replace(/^(www|m|music|open)\./, '');
+  if (host === 'youtube.com' || host === 'youtu.be') {
+    const list = u.searchParams.get('list');
+    if (!list) return null;
+    const video = host === 'youtu.be' || u.searchParams.has('v');
+    if (video && list.startsWith('RD')) return null; // a video with its auto-generated mix: just a track
+    return { kind: video ? 'both' : 'playlist', url: 'https://www.youtube.com/playlist?list=' + encodeURIComponent(list) };
+  }
+  const ok = (host === 'deezer.com' && /^\/([a-z]{2}(-[a-z]{2})?\/)?playlist\/\d+/i.test(u.pathname))
+    || (host === 'spotify.com' && /^\/(intl-[a-z]+\/)?playlist\/\w+/.test(u.pathname));
+  return ok ? { kind: 'playlist', url: raw } : null;
+}
+
+const importField = (from) => $(from === 'add' ? 'add-q' : 'import-url');
+function startImport(url, from) {
+  const id = rid();
+  if (!send({ type: 'playlist.import', request_id: id, url })) return;
+  importField(from).value = '';
+  imp = { id, from, url, timer: setTimeout(() => { if (imp?.id === id) importFailed('Pas de réponse du serveur. Vérifie tes dossiers et réessaie.'); }, 30000) };
+  syncAddBtn(); renderImportForm();
+}
+function endImp() {
+  if (!imp) return;
+  clearTimeout(imp.timer); imp = null;
+  renderImportForm();
+}
+function importFailed(text) {
+  const { from, url } = imp;
+  endImp();
+  if (!importField(from).value) importField(from).value = url; // give the link back
+  if (from === 'add') { showAddError(text); syncAddBtn(); } else showImportError(text);
+}
+function showImportError(text) {
+  const e = $('import-error');
+  e.textContent = text || ''; e.hidden = !text;
+  $('import-url').setAttribute('aria-invalid', text ? 'true' : 'false');
+}
+function renderImportForm() {
+  const busy = !!imp || jobs.size > 0;
+  $('import-url').readOnly = busy;
+  const b = $('import-btn');
+  b.setAttribute('aria-disabled', String(busy)); // aria-disabled keeps keyboard focus on the button
+  b.textContent = busy ? 'Import en cours…' : 'Importer une playlist';
+}
+$('import-form').addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  if (imp || jobs.size) return;
+  const url = $('import-url').value.trim();
+  if (!isUrl(url)) { showImportError(url ? IMPORT_ERRORS.invalid_url : 'Colle le lien d’une playlist pour continuer.'); $('import-url').focus(); return; }
+  showImportError('');
+  startImport(url, 'folders');
+});
+$('import-url').addEventListener('input', () => showImportError(''));
+
+// Pasted into the main field: offer the import instead of adding one track.
+function hideChoice() { $('add-choice').hidden = true; }
+function showChoice(pl, q) {
+  const both = pl.kind === 'both', add = $('add-q');
+  $('add-choice-text').textContent = both ? 'Ce lien contient une vidéo et sa playlist.' : 'Ce lien est une playlist, pas un morceau.';
+  const btn = (text, cls, run) => h('button', { type: 'button', class: 'btn btn--small ' + cls, text, onclick: () => { hideChoice(); run(); } });
+  const acts = [
+    both ? btn('Ajouter la vidéo', 'btn--ghost', () => addLink(q)) : null,
+    btn('Importer comme dossier', 'btn--primary', () => { showAddError(''); if (imp || jobs.size) showAddError(IMPORT_ERRORS.busy); else startImport(pl.url, 'add'); }),
+    btn('Annuler', 'btn--quiet', () => add.focus()),
+  ].filter(Boolean);
+  $('add-choice-acts').replaceChildren(...acts);
+  $('add-choice').hidden = false;
+  acts[0].focus();
+}
+
+function onImportProgress(m) {
+  if (finished.has(m.job_id)) return;
+  jobs.set(m.job_id, m);
+  endImp();
+  renderImports();
+}
+function onImportDone(m) {
+  if (finished.has(m.job_id)) return;
+  finished.add(m.job_id); jobs.delete(m.job_id); cancelling.delete(m.job_id);
+  endImp();
+  const found = `${m.matched}/${m.total} trouvés`;
+  if (m.cancelled) toast(`Import annulé : ${found}.`, 'warn');
+  else if (m.truncated) toast(`Import terminé, tronqué à ${MAX_FOLDER_ITEMS} : ${found}.`, 'warn');
+  else toast(`Import terminé : ${found}.`);
+  const unmatched = (Array.isArray(m.unmatched) ? m.unmatched : []).filter((u) => u && u.title);
+  if (unmatched.length) reports.set(m.job_id, { folder_id: m.folder_id, name: m.name, unmatched, open: false });
+  renderImports();
+  renderFolders();
+}
+
+function jobNode(j) {
+  const name = j.name || 'Playlist', un = typeof j.unmatched === 'number' ? j.unmatched : (j.unmatched?.length ?? 0);
+  const fill = h('div', { class: 'import-job__fill' });
+  fill.style.width = (j.total > 0 ? Math.min(100, (j.done / j.total) * 100) : 0).toFixed(1) + '%';
+  const stop = cancelling.has(j.job_id);
+  return h('li', { class: 'import-job' },
+    h('div', { class: 'import-job__top' },
+      h('span', { class: 'import-job__name' }, h('span', { class: 'src', text: String(j.source).toUpperCase() }), name),
+      h('span', { class: 'import-job__count', text: `${j.done}/${j.total}` })),
+    h('div', { class: 'import-job__bar', role: 'progressbar', 'aria-label': `Import de ${name}`, 'aria-valuemin': 0, 'aria-valuemax': j.total, 'aria-valuenow': j.done, 'aria-valuetext': `${j.done} sur ${j.total}` }, fill),
+    h('div', { class: 'import-job__bottom' },
+      h('span', { class: 'import-job__stats', text: `${j.matched} trouvés · ${un} non trouvés` }),
+      h('button', {
+        type: 'button', class: 'btn btn--small btn--quiet', 'data-focus': 'imp-cancel-' + j.job_id, 'aria-disabled': stop ? 'true' : null,
+        'aria-label': `Annuler l'import de ${name}`, text: stop ? 'Annulation…' : 'Annuler',
+        onclick: () => { if (!stop && send({ type: 'playlist.import_cancel', job_id: j.job_id })) { cancelling.add(j.job_id); renderImports(); } },
+      })));
+}
+function renderImports() {
+  renderImportForm();
+  const list = $('imports'), hadFocus = list.contains(document.activeElement);
+  fill(list, [...jobs.values()].map(jobNode));
+  if (hadFocus && !list.contains(document.activeElement)) $('import-url').focus(); // the row (and its button) is gone
+}
+function reportNode(id, r) {
+  const det = h('details', { class: 'unmatched__list', open: r.open },
+    h('summary', { 'data-focus': 'unm-' + id, text: `Non trouvés (${r.unmatched.length})` }),
+    h('ul', { tabindex: 0, 'aria-label': `Morceaux non trouvés pour ${r.name}` },
+      ...r.unmatched.map((u) => h('li', { text: u.artist ? `${u.artist} – ${u.title}` : u.title }))));
+  det.addEventListener('toggle', () => { r.open = det.open; });
+  return h('div', { class: 'unmatched' }, det,
+    h('button', {
+      type: 'button', class: 'btn btn--small btn--quiet', 'data-focus': 'unm-x-' + id, text: 'Fermer', 'aria-label': `Fermer la liste des morceaux non trouvés de ${r.name}`,
+      onclick: () => { reports.delete(id); renderFolders(); document.querySelector(`[data-focus="ft-${CSS.escape(String(r.folder_id))}"]`)?.focus(); },
+    }));
+}
+
 renderSearch();
+renderImportForm();
 
 // --- progress, ticking locally ---
 function expectedPos() {

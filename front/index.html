@@ -73,6 +73,10 @@
           <button class="btn btn--primary" id="add-btn" type="submit">Chercher</button>
           <p class="field-error" id="add-error" role="alert" hidden></p>
         </form>
+        <div class="choice" id="add-choice" role="group" aria-labelledby="add-choice-text" hidden>
+          <p id="add-choice-text"></p>
+          <div class="choice__acts" id="add-choice-acts"></div>
+        </div>
         <div class="tabs" id="search-tabs" role="tablist" aria-label="Source de la recherche">
           <button type="button" class="tab" role="tab" id="tab-yt" data-source="yt" aria-selected="true" aria-controls="search-panel" tabindex="0"><span>YouTube</span><span class="tab__busy" aria-hidden="true">…</span></button>
           <button type="button" class="tab" role="tab" id="tab-sc" data-source="sc" aria-selected="false" aria-controls="search-panel" tabindex="-1"><span>SoundCloud</span><span class="tab__busy" aria-hidden="true">…</span></button>
@@ -95,6 +99,14 @@
           <h2 id="h-folders">Mes dossiers</h2>
           <span class="panel__head-end"><span class="panel__meta" id="folders-meta"></span><button type="button" class="btn btn--small btn--quiet" id="folder-new">Nouveau dossier</button></span>
         </header>
+        <form class="add import" id="import-form" novalidate>
+          <label class="sr-only" for="import-url">Lien de la playlist à importer</label>
+          <input class="input" id="import-url" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Colle le lien d’une playlist" aria-describedby="import-hint import-error">
+          <button class="btn btn--primary" id="import-btn" type="submit">Importer une playlist</button>
+          <p class="import__hint" id="import-hint">YouTube, Deezer ou Spotify (playlists publiques). Quelques minutes pour les longues.</p>
+          <p class="field-error" id="import-error" role="alert" hidden></p>
+        </form>
+        <ul class="imports" id="imports" aria-label="Imports en cours"></ul>
         <p class="hint" id="folders-empty" hidden>Aucun dossier. Crée-en un pour ranger des morceaux pour plus tard.</p>
         <ul class="folders" id="folders"></ul>
       </section>

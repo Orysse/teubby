@@ -20,7 +20,7 @@
       mkSite =
         pkgs:
         pkgs.runCommand "teubby-front-${version}" { } ''
-          cp -r ${
+          cp -r --no-preserve=mode ${
             pkgs.lib.fileset.toSource {
               root = ./.;
               fileset = pkgs.lib.fileset.unions [
@@ -31,6 +31,8 @@
               ];
             }
           } $out
+          # Kiosks poll this to reload on a new front version (served no-store, see nginx.conf).
+          echo ${version} > $out/version.txt
         '';
 
       mkNginxConf =

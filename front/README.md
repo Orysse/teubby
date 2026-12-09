@@ -12,6 +12,7 @@ Both images share one host. The HTTPRoute sends `/ws/`, `/auth/`, `/api/`, `/hea
 | `GET /player` | `player.html` |
 | `GET /player/login` | `player_login.html` (any other method: 403) |
 | `GET /static/…` | JS, CSS, fonts (with their OFL licences) |
+| `GET /version.txt` | the `VERSION` file, `Cache-Control: no-store`; the kiosk and the client poll it to spot a new deploy |
 | `GET /healthz` | `ok` (only reachable from the cluster, since the route sends `/healthz` to the back) |
 
 Anything else is a 404.
