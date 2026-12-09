@@ -23,7 +23,7 @@
 <main>
   <section class="onair" aria-label="À l'antenne">
     <div class="onair__inner">
-      <div class="onair__text">
+      <div class="onair__text" id="onair-text">
         <h1 class="onair__title" id="onair-title">Connexion…</h1>
         <p class="onair__meta" id="onair-meta" hidden>
           <span id="onair-uploader"></span>
@@ -32,6 +32,7 @@
       </div>
       <div class="onair__actions" id="onair-actions" hidden>
         <button type="button" class="btn btn--on-blue" id="btn-skip" hidden>Passer</button>
+        <button type="button" class="btn btn--on-blue-outline" id="btn-save-now" aria-haspopup="menu">Ranger</button>
         <div class="vote" id="vote" hidden>
           <button type="button" class="btn btn--on-blue" id="btn-vote" aria-describedby="vote-voters"></button>
           <span class="vote__count" id="vote-count"></span>
@@ -52,7 +53,7 @@
   <div class="layout">
     <div class="col col--side">
       <section class="panel panel--rotation" aria-labelledby="h-rotation">
-        <header class="panel__head"><h2 id="h-rotation">Rotation</h2><span class="panel__meta" id="rotation-meta"></span></header>
+        <header class="panel__head"><h2 id="h-rotation">À venir</h2><span class="panel__meta" id="rotation-meta"></span></header>
         <p class="hint" id="rotation-hint" hidden></p>
         <ol class="rotation" id="rotation"></ol>
       </section>
@@ -78,6 +79,15 @@
         <p class="hint" id="queue-empty">Rien en attente. Colle un lien ci-dessus pour entrer dans la rotation.</p>
         <ul class="queue" id="queue"></ul>
       </section>
+
+      <section class="panel panel--folders" aria-labelledby="h-folders">
+        <header class="panel__head">
+          <h2 id="h-folders">Mes dossiers</h2>
+          <span class="panel__head-end"><span class="panel__meta" id="folders-meta"></span><button type="button" class="btn btn--small btn--quiet" id="folder-new">Nouveau dossier</button></span>
+        </header>
+        <p class="hint" id="folders-empty" hidden>Aucun dossier. Crée-en un pour ranger des morceaux pour plus tard.</p>
+        <ul class="folders" id="folders"></ul>
+      </section>
     </div>
   </div>
 </main>
@@ -95,6 +105,21 @@
 </footer>
 
 <div class="toasts" id="toasts" role="status" aria-live="polite" aria-atomic="false"></div>
+
+<div class="menu" id="save-menu" popover role="menu" aria-label="Ranger dans un dossier"></div>
+
+<dialog class="dialog" id="name-dialog" aria-labelledby="name-title">
+  <form method="dialog" id="name-form">
+    <h2 id="name-title"></h2>
+    <label class="dialog__label" for="name-input">Nom du dossier (1 à 40 caractères)</label>
+    <input class="input" id="name-input" maxlength="40" autocomplete="off" spellcheck="false" aria-describedby="name-error">
+    <p class="field-error" id="name-error" role="alert" hidden></p>
+    <div class="dialog__actions">
+      <button type="submit" class="btn btn--ghost" value="cancel" formnovalidate>Annuler</button>
+      <button type="submit" class="btn btn--primary" id="name-ok" value="ok"></button>
+    </div>
+  </form>
+</dialog>
 
 <dialog class="dialog" id="confirm" aria-labelledby="confirm-title">
   <form method="dialog">

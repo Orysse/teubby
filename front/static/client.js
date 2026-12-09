@@ -15,9 +15,13 @@ const ERRORS = {
   busy: 'Le serveur est occupé. Réessaie dans un instant.',
   bad_request: 'Requête invalide.',
   internal_error: 'Erreur interne. Réessaie.',
+  folder_limit: 'Tu as déjà 20 dossiers.',
+  folder_full: 'Ce dossier est plein (200 morceaux).',
+  name_taken: 'Tu as déjà un dossier avec ce nom.',
+  invalid_name: 'Le nom doit faire entre 1 et 40 caractères.',
 };
 const FATAL = [4001, 4003];
-const MAX_QUEUE = 30;
+const MAX_QUEUE = 30, MAX_FOLDERS = 20;
 
 let state = null;          // last `state` of the current connection
 let clockOffset = 0;       // server_time - Date.now(), measured when the state arrived
@@ -69,6 +73,7 @@ function toast(message, level = 'info') {
 // --- confirm dialog ---
 function confirmDialog(title, text, ok) {
   const d = $('confirm');
+  d.returnValue = ''; // Escape keeps the previous value otherwise
   $('confirm-title').textContent = title;
   $('confirm-text').textContent = text;
   $('confirm-ok').textContent = ok;
@@ -99,6 +104,7 @@ const ws = connect({
   onMessage: (m) => {
     if (m.type === 'state') onState(m);
     else if (m.type === 'notice') toast(m.message, m.level);
+    else if (m.type === 'folders') onFolders(m);
     else if (m.type === 'error') onError(m);
   },
 });
@@ -111,6 +117,10 @@ function send(msg) {
 function onError(m) {
   if (m.code === 'incompatible_version') { fatalCode = 'version'; renderStrips(); return; }
   const text = ERRORS[m.code] || m.message || 'Erreur.';
+  if (afterCreate?.id === m.request_id) afterCreate = null;
+  saves.delete(m.request_id);
+  const fp = [...fpending].find(([, p]) => p.id === m.request_id);
+  if (fp) { ferrors.set(fp[0], text); endFolderAdd(fp[0], false); return; }
   if (pending && m.request_id === pending.id) { endPending(false); showAddError(text); }
   else toast(text, 'error');
 }
@@ -243,20 +253,70 @@ function renderStrips() {
   fill($('strips'), msgs.map(([lvl, text, extra]) => h('p', { class: `strip strip--${lvl}` }, text, extra)));
 }
 
+// --- shared bits: thumbnails, titles, "Ranger" buttons ---
+const trackRef = (t) => `${t.source}:${t.source_id}`;
+function thumbOf(t, small) {
+  const url = safeUrl(t.thumbnail_url), cls = small ? 'thumb thumb--sm' : 'thumb', px = small ? 40 : 48;
+  return url ? h('img', { class: cls, src: url, alt: '', loading: 'lazy', width: px, height: px, referrerpolicy: 'no-referrer' })
+    : h('span', { class: `${cls} thumb--empty`, 'aria-hidden': 'true', text: t.source === 'sc' ? 'SC' : 'YT' });
+}
+function titleOf(t) {
+  const link = safeUrl(t.url);
+  return link ? h('a', { href: link, target: '_blank', rel: 'noopener noreferrer', text: t.title }) : t.title;
+}
+function saveButton(t, key) {
+  const b = h('button', {
+    type: 'button', class: 'btn btn--small btn--quiet', 'data-focus': key, 'aria-haspopup': 'menu',
+    'aria-label': `Ranger ${t.title} dans un dossier`, text: 'Ranger',
+  });
+  b.addEventListener('click', () => openSaveMenu(b, trackRef(t)));
+  return b;
+}
+
+// --- À venir: rotation with each person's next track and an ETA ---
+let etaEls = [];   // [{el, i, mine}] updated every tick without touching the rest of the DOM
+function fmtEta(s) {
+  const m = Math.round(s / 60);
+  if (m < 1) return 'dans moins d’une minute';
+  if (m < 60) return `dans ~${m} min`;
+  return `dans ~${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}`;
+}
+function updateEtas() {
+  if (!state) return;
+  const n = state.now;
+  let acc = n ? Math.max(0, n.track.duration_s - expectedPos()) : 0;
+  const etas = state.rotation.map((r) => { const v = acc; acc += r.next?.duration_s || 0; return v; });
+  for (const { el, i, mine } of etaEls) {
+    const t = (mine ? 'Tu passes ' : '') + fmtEta(etas[i]);
+    if (el.textContent !== t) el.textContent = t;
+  }
+}
+
 function renderRotation() {
-  const { rotation, me, now } = state;
+  const { rotation, me } = state;
   $('rotation-meta').textContent = rotation.length ? plural(rotation.length, 'personne', 'personnes') : '';
   const hint = $('rotation-hint');
   hint.hidden = rotation.length > 0 && me.in_rotation;
   hint.textContent = !rotation.length ? 'Personne dans la rotation.' : 'Ajoute un morceau pour entrer dans la rotation.';
-  const offset = now && now.owner.sub !== me.sub ? 1 : 0;
+  etaEls = [];
   fill($('rotation'), rotation.map((r, i) => {
-    const mine = r.sub === me.sub;
+    const mine = r.sub === me.sub, nx = r.next;
     const li = h('li', { class: mine ? 'is-me' : null, 'aria-current': mine ? 'true' : null },
       h('span', { class: 'rotation__rank', text: String(i + 1) }),
       h('span', { class: 'rotation__name', text: mine ? `${r.name} (moi)` : r.name }),
       h('span', { class: 'rotation__len', text: plural(r.queue_len, 'morceau', 'morceaux') }));
-    if (mine) { const n = i + offset; li.append(h('span', { class: 'rotation__eta', text: n === 0 ? 'Tu es le prochain' : `dans ${plural(n, 'morceau', 'morceaux')}` })); }
+    if (nx) {
+      const eta = h('span', { class: 'rotation__eta' });
+      etaEls.push({ el: eta, i, mine });
+      const blk = h('div', { class: 'rotation__next' },
+        thumbOf(nx, true),
+        h('div', { class: 'queue__text' },
+          h('p', { class: 'queue__title' }, titleOf(nx)),
+          h('p', { class: 'queue__by', text: fmt(nx.duration_s) })),
+        saveButton(nx, 'save-next-' + r.sub));
+      dragSource(blk, { kind: 'track', ref: trackRef(nx) });
+      li.append(eta, blk);
+    } else li.append(h('span', { class: 'rotation__eta rotation__eta--none', text: 'Rien en attente.' }));
     if (me.is_admin && r.queue_len > 0) {
       li.append(h('button', {
         type: 'button', class: 'btn btn--ghost btn--danger rotation__clear', 'data-focus': 'clear-' + r.sub,
@@ -266,31 +326,265 @@ function renderRotation() {
     }
     return li;
   }));
+  updateEtas();
 }
 
 const XICON = () => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 14 14'); s.setAttribute('aria-hidden', 'true');
   const p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('d', 'M2 2l10 10M12 2L2 12'); s.append(p); return s; };
+const CHEVRON = () => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 14 14'); s.setAttribute('aria-hidden', 'true');
+  const p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('d', 'M5 2l5 5-5 5'); s.append(p); return s; };
 
 function renderQueue() {
   const q = state.my_queue;
   $('queue-meta').textContent = `${q.length} / ${MAX_QUEUE}`;
   $('queue-empty').hidden = q.length > 0;
   fill($('queue'), q.map((it) => {
-    const t = it.track, url = safeUrl(t.thumbnail_url), link = safeUrl(t.url);
-    const thumb = url ? h('img', { class: 'thumb', src: url, alt: '', loading: 'lazy', width: 48, height: 48, referrerpolicy: 'no-referrer' })
-      : h('span', { class: 'thumb thumb--empty', 'aria-hidden': 'true', text: t.source === 'sc' ? 'SC' : 'YT' });
-    return h('li', {},
-      thumb,
+    const t = it.track;
+    const li = h('li', {},
+      thumbOf(t),
       h('div', { class: 'queue__text' },
-        h('p', { class: 'queue__title' }, link ? h('a', { href: link, target: '_blank', rel: 'noopener noreferrer', text: t.title }) : t.title),
+        h('p', { class: 'queue__title' }, titleOf(t)),
         h('p', { class: 'queue__by' }, newIds.has(it.item_id) ? h('span', { class: 'tag', text: 'nouveau' }) : null, t.uploader)),
       h('span', { class: 'queue__dur', text: fmt(t.duration_s) }),
-      h('button', {
-        type: 'button', class: 'btn btn--small queue__rm', 'data-focus': 'rm-' + it.item_id, 'aria-label': `Retirer ${t.title}`, title: 'Retirer',
-        onclick: () => send({ type: 'queue.remove', request_id: 'r' + ++reqSeq, item_id: it.item_id }),
-      }, XICON()));
+      h('div', { class: 'queue__acts' },
+        saveButton(t, 'save-q-' + it.item_id),
+        h('button', {
+          type: 'button', class: 'btn btn--small queue__rm', 'data-focus': 'rm-' + it.item_id, 'aria-label': `Retirer ${t.title}`, title: 'Retirer',
+          onclick: () => send({ type: 'queue.remove', request_id: 'r' + ++reqSeq, item_id: it.item_id }),
+        }, XICON())));
+    dragSource(li, { kind: 'track', ref: trackRef(t) });
+    return li;
   }));
 }
+
+// --- drag and drop (desktop). Every drag has a button alternative. ---
+let drag = null; // payload of the drag in progress: {kind:'track',ref} | {kind:'item',fid,entry} | {kind:'folder',fid}
+function dragSource(el, payload) {
+  el.draggable = true;
+  el.addEventListener('dragstart', (ev) => {
+    ev.stopPropagation();
+    drag = typeof payload === 'function' ? payload() : payload;
+    if (!drag) { ev.preventDefault(); return; }
+    ev.dataTransfer.effectAllowed = 'copy';
+    ev.dataTransfer.setData('application/x-teubby', JSON.stringify(drag)); // Firefox needs data to start a drag
+    el.classList.add('is-dragging');
+  });
+  el.addEventListener('dragend', () => {
+    drag = null; el.classList.remove('is-dragging');
+    for (const z of document.querySelectorAll('.is-drop')) z.classList.remove('is-drop');
+  });
+}
+function dropZone(el, accept, onDrop) {
+  el.addEventListener('dragover', (ev) => {
+    if (!drag || !accept(drag)) return;
+    ev.preventDefault(); ev.dataTransfer.dropEffect = 'copy'; el.classList.add('is-drop');
+  });
+  el.addEventListener('dragleave', (ev) => { if (!el.contains(ev.relatedTarget)) el.classList.remove('is-drop'); });
+  el.addEventListener('drop', (ev) => {
+    if (!drag || !accept(drag)) return;
+    ev.preventDefault(); el.classList.remove('is-drop');
+    const d = drag; drag = null; onDrop(d);
+  });
+}
+dropZone(document.querySelector('.panel--queue'), (d) => d.kind === 'item' || d.kind === 'folder',
+  (d) => toQueue(d.fid, d.kind === 'item' ? d.entry : undefined));
+dragSource($('onair-text'), () => state?.now && { kind: 'track', ref: trackRef(state.now.track) });
+
+// --- save menu ("Ranger dans…") ---
+const menu = $('save-menu');
+let menuKey = null, menuClosedAt = 0, menuAnchorKey = null;
+function openSaveMenu(anchor, ref) {
+  const key = anchor.dataset.focus;
+  if (key === menuAnchorKey && performance.now() - menuClosedAt < 250) return; // click on the anchor that just light-dismissed the menu
+  menuKey = key;
+  const item = (text, run, extra) => h('button', { type: 'button', role: 'menuitem', class: 'menu__item', onclick: () => { menu.hidePopover(); run(); } }, text, extra);
+  menu.replaceChildren(
+    h('div', { class: 'menu__title', role: 'presentation', text: 'Ranger dans…' }),
+    ...(folders || []).map((f) => item(f.name, () => saveTrack(f, ref), h('span', { class: 'menu__count', text: String(f.items.length) }))),
+    h('div', { class: 'menu__sep', role: 'separator' }),
+    item('Nouveau dossier…', async () => {
+      const name = await nameDialog('Nouveau dossier', 'Créer', '');
+      if (name) createFolder(name, (f) => saveTrack(f, ref));
+    }));
+  menu.showPopover();
+  const r = anchor.getBoundingClientRect(), w = menu.offsetWidth, hh = menu.offsetHeight;
+  const below = r.bottom + 4 + hh <= innerHeight || r.top - 4 - hh < 0;
+  menu.style.left = Math.max(8, Math.min(r.right - w, innerWidth - w - 8)) + 'px';
+  menu.style.top = Math.max(8, below ? r.bottom + 4 : r.top - 4 - hh) + 'px';
+  menu.querySelector('.menu__item').focus();
+}
+menu.addEventListener('toggle', (ev) => {
+  if (ev.newState !== 'closed') return;
+  menuClosedAt = performance.now(); menuAnchorKey = menuKey;
+  // The anchor may have been re-rendered while the menu was open.
+  if (menuKey && (document.activeElement === document.body || !document.activeElement)) document.querySelector(`[data-focus="${CSS.escape(menuKey)}"]`)?.focus();
+});
+menu.addEventListener('keydown', (ev) => {
+  const items = [...menu.querySelectorAll('.menu__item')], i = items.indexOf(document.activeElement);
+  const to = { ArrowDown: (i + 1) % items.length, ArrowUp: (i - 1 + items.length) % items.length, Home: 0, End: items.length - 1 }[ev.key];
+  if (to == null) return;
+  ev.preventDefault(); items[to].focus();
+});
+menu.addEventListener('focusout', (ev) => { if (menu.matches(':popover-open') && ev.relatedTarget && !menu.contains(ev.relatedTarget)) menu.hidePopover(); });
+$('btn-save-now').addEventListener('click', (ev) => { if (state?.now) openSaveMenu(ev.currentTarget, trackRef(state.now.track)); });
+$('btn-save-now').dataset.focus = 'save-now';
+
+// --- name dialog (create / rename) ---
+function nameDialog(title, ok, initial) {
+  const d = $('name-dialog'), input = $('name-input');
+  d.returnValue = '';
+  $('name-title').textContent = title; $('name-ok').textContent = ok;
+  input.value = initial; $('name-error').hidden = true; input.removeAttribute('aria-invalid');
+  return new Promise((resolve) => {
+    d.addEventListener('close', () => resolve(d.returnValue === 'ok' ? input.value.trim() : null), { once: true });
+    d.showModal(); input.select();
+  });
+}
+$('name-form').addEventListener('submit', (ev) => {
+  if (ev.submitter?.value !== 'ok' || $('name-input').value.trim()) return;
+  ev.preventDefault();
+  $('name-error').textContent = ERRORS.invalid_name; $('name-error').hidden = false;
+  $('name-input').setAttribute('aria-invalid', 'true'); $('name-input').focus();
+});
+$('name-input').addEventListener('keydown', (ev) => { // Enter must confirm, not hit the first (cancel) button
+  if (ev.key === 'Enter') { ev.preventDefault(); $('name-form').requestSubmit($('name-ok')); }
+});
+
+// --- folders ---
+let folders = null;                 // last `folders` message, null until received
+let afterCreate = null;             // {id, name, then}: folder.create sent, waiting for its id to show up
+const saves = new Map();            // request_id -> {fid, before}: single saves awaiting confirmation
+const fpending = new Map();         // folder id -> {id, before, timer}: folder.add by URL in flight
+const ferrors = new Map();          // folder id -> inline error text
+const drafts = new Map();           // folder id -> text typed in its paste field (survives re-render)
+const OPEN_KEY = 'teubby.folders.open';
+let openSet = new Set((() => { try { return JSON.parse(localStorage.getItem(OPEN_KEY)) || []; } catch { return []; } })());
+const saveOpen = () => { try { localStorage.setItem(OPEN_KEY, JSON.stringify([...openSet])); } catch { /* private mode */ } };
+const rid = () => 'r' + ++reqSeq;
+
+function onFolders(m) {
+  folders = m.folders || [];
+  openSet = new Set([...openSet].filter((id) => folders.some((f) => f.id === id)));
+  saveOpen();
+  for (const [, s] of saves) {
+    const f = folders.find((x) => x.id === s.fid);
+    if (f && f.items.length > s.before) toast(`Rangé dans « ${f.name} ».`);
+  }
+  saves.clear();
+  for (const [fid, p] of [...fpending]) {
+    const f = folders.find((x) => x.id === fid);
+    if (!f || f.items.length !== p.before) endFolderAdd(fid, true, true);
+  }
+  if (afterCreate) {
+    const f = folders.find((x) => x.name === afterCreate.name);
+    if (f) { const { then } = afterCreate; afterCreate = null; then?.(f); }
+  }
+  renderFolders();
+}
+
+function createFolder(name, then) {
+  const id = rid();
+  afterCreate = { id, name, then };
+  if (!send({ type: 'folder.create', request_id: id, name })) afterCreate = null;
+}
+function saveTrack(f, ref) {
+  const id = rid();
+  saves.set(id, { fid: f.id, before: f.items.length });
+  if (!send({ type: 'folder.add', request_id: id, folder_id: f.id, track: ref })) saves.delete(id);
+}
+function toQueue(fid, entry) {
+  send({ type: 'folder.to_queue', request_id: rid(), folder_id: fid, entry_id: entry });
+}
+function setOpen(fid, on) {
+  if (on) openSet.add(fid); else openSet.delete(fid);
+  saveOpen(); renderFolders();
+}
+function endFolderAdd(fid, ok, silent) {
+  const p = fpending.get(fid);
+  if (p) clearTimeout(p.timer);
+  fpending.delete(fid);
+  if (ok) { drafts.delete(fid); ferrors.delete(fid); }
+  if (!silent) renderFolders();
+}
+function addByUrl(f) {
+  if (fpending.has(f.id)) return;
+  const url = (drafts.get(f.id) || '').trim();
+  if (!url) { ferrors.set(f.id, 'Colle un lien pour continuer.'); renderFolders(); return; }
+  if (!/^https?:\/\//i.test(url)) { ferrors.set(f.id, ERRORS.invalid_url); renderFolders(); return; }
+  ferrors.delete(f.id);
+  const id = rid();
+  if (!send({ type: 'folder.add', request_id: id, folder_id: f.id, url })) return;
+  // yt-dlp can take up to 20 s; after that, stop waiting.
+  fpending.set(f.id, { id, before: f.items.length, timer: setTimeout(() => { ferrors.set(f.id, 'Pas de réponse du serveur. Vérifie le dossier et réessaie.'); endFolderAdd(f.id, false); }, 25000) });
+  renderFolders();
+}
+
+function folderNode(f) {
+  const open = openSet.has(f.id), bodyId = 'fbody-' + f.id, busy = fpending.has(f.id);
+  const li = h('li', { class: 'folder' + (open ? ' is-open' : '') });
+  const head = h('div', { class: 'folder__head' },
+    h('button', { type: 'button', class: 'folder__toggle', 'data-focus': 'ft-' + f.id, 'aria-expanded': String(open), 'aria-controls': open ? bodyId : null, onclick: () => setOpen(f.id, !open) },
+      CHEVRON(),
+      h('span', { class: 'folder__name', text: f.name }),
+      h('span', { class: 'folder__count', text: plural(f.items.length, 'morceau', 'morceaux') })));
+  dragSource(head, { kind: 'folder', fid: f.id });
+  li.append(head);
+  dropZone(li, (d) => d.kind === 'track', (d) => saveTrack(f, d.ref));
+  if (!open) return li;
+
+  const err = ferrors.get(f.id);
+  const input = h('input', {
+    class: 'input', id: 'furl-' + f.id, type: 'text', inputmode: 'url', autocomplete: 'off', spellcheck: 'false',
+    placeholder: 'Colle un lien pour le ranger ici', 'data-focus': 'furl-' + f.id, 'aria-describedby': 'ferr-' + f.id,
+    'aria-invalid': err ? 'true' : null, readonly: busy,
+  });
+  input.value = drafts.get(f.id) || '';
+  input.addEventListener('input', () => { drafts.set(f.id, input.value); if (ferrors.delete(f.id)) { input.removeAttribute('aria-invalid'); document.getElementById('ferr-' + f.id).hidden = true; } });
+  const form = h('form', { class: 'add folder__add', novalidate: true },
+    h('label', { class: 'sr-only', for: 'furl-' + f.id, text: `Lien à ranger dans ${f.name}` }), input,
+    h('button', { class: 'btn btn--primary', type: 'submit', 'data-focus': 'fadd-' + f.id, disabled: busy, text: busy ? 'Analyse du lien…' : 'Ajouter' }),
+    h('p', { class: 'field-error', id: 'ferr-' + f.id, role: 'alert', hidden: !err, text: err || '' }));
+  form.addEventListener('submit', (ev) => { ev.preventDefault(); addByUrl(f); });
+
+  const tools = h('div', { class: 'folder__tools' },
+    h('button', { type: 'button', class: 'btn btn--small btn--quiet', 'data-focus': 'fall-' + f.id, disabled: !f.items.length, text: 'Tout mettre dans la file', onclick: () => toQueue(f.id) }),
+    h('button', { type: 'button', class: 'btn btn--small btn--quiet', 'data-focus': 'fren-' + f.id, text: 'Renommer', onclick: async () => {
+      const name = await nameDialog('Renommer le dossier', 'Renommer', f.name);
+      if (name && name !== f.name) send({ type: 'folder.rename', request_id: rid(), folder_id: f.id, name });
+    } }),
+    h('button', { type: 'button', class: 'btn btn--small btn--quiet btn--danger', 'data-focus': 'fdel-' + f.id, text: 'Supprimer', onclick: async () => {
+      const n = f.items.length;
+      if (await confirmDialog(`Supprimer « ${f.name} » ?`, n ? `Les ${plural(n, 'morceau rangé', 'morceaux rangés')} seront supprimés.` : 'Ce dossier est vide.', 'Supprimer')) send({ type: 'folder.delete', request_id: rid(), folder_id: f.id });
+    } }));
+
+  const items = f.items.length
+    ? h('ul', { class: 'queue queue--folder' }, ...f.items.map((it) => {
+      const t = it.track;
+      const row = h('li', {},
+        thumbOf(t),
+        h('div', { class: 'queue__text' }, h('p', { class: 'queue__title' }, titleOf(t)), h('p', { class: 'queue__by', text: t.uploader })),
+        h('span', { class: 'queue__dur', text: fmt(t.duration_s) }),
+        h('div', { class: 'queue__acts' },
+          h('button', { type: 'button', class: 'btn btn--small btn--quiet', 'data-focus': `fq-${f.id}-${it.entry_id}`, 'aria-label': `Mettre ${t.title} dans la file`, text: 'Vers la file', onclick: () => toQueue(f.id, it.entry_id) }),
+          h('button', { type: 'button', class: 'btn btn--small queue__rm', 'data-focus': `fx-${f.id}-${it.entry_id}`, 'aria-label': `Retirer ${t.title} du dossier`, title: 'Retirer',
+            onclick: () => send({ type: 'folder.remove', request_id: rid(), folder_id: f.id, entry_id: it.entry_id }) }, XICON())));
+      dragSource(row, { kind: 'item', fid: f.id, entry: it.entry_id });
+      return row;
+    }))
+    : h('p', { class: 'hint', text: 'Dossier vide. Colle un lien ou range un morceau ici.' });
+  li.append(h('div', { class: 'folder__body', id: bodyId }, form, tools, items));
+  return li;
+}
+function renderFolders() {
+  if (!folders) return;
+  $('folders-meta').textContent = `${folders.length} / ${MAX_FOLDERS}`;
+  $('folders-empty').hidden = folders.length > 0;
+  fill($('folders'), folders.map(folderNode));
+}
+$('folder-new').addEventListener('click', async () => {
+  const name = await nameDialog('Nouveau dossier', 'Créer', '');
+  if (name) createFolder(name, (f) => setOpen(f.id, true));
+});
 
 // --- progress, ticking locally ---
 function expectedPos() {
@@ -301,6 +595,7 @@ function expectedPos() {
 }
 let lastAria = -1;
 function tick() {
+  updateEtas();
   const n = state?.now;
   if (!n) return;
   const pos = expectedPos(), dur = n.track.duration_s || 1;
