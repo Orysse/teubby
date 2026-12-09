@@ -34,6 +34,7 @@ type User struct {
 	Name          string
 	Email         string
 	EmailVerified bool
+	OIDCAdmin     bool // member of TEUBBY_ADMIN_GROUP at last login
 }
 
 type Session struct {
@@ -158,19 +159,19 @@ func mustAffect(res sql.Result, err error) error {
 // --- users and sessions ---
 
 func (s *Store) UpsertUser(ctx context.Context, u User, now int64) error {
-	_, err := s.q.ExecContext(ctx, `INSERT INTO users (sub, display_name, email, email_verified, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?)
+	_, err := s.q.ExecContext(ctx, `INSERT INTO users (sub, display_name, email, email_verified, oidc_admin, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (sub) DO UPDATE SET display_name = excluded.display_name, email = excluded.email,
-			email_verified = excluded.email_verified, updated_at = excluded.updated_at`,
-		u.Sub, u.Name, u.Email, u.EmailVerified, now, now)
+			email_verified = excluded.email_verified, oidc_admin = excluded.oidc_admin, updated_at = excluded.updated_at`,
+		u.Sub, u.Name, u.Email, u.EmailVerified, u.OIDCAdmin, now, now)
 	return err
 }
 
 func (s *Store) User(ctx context.Context, sub string) (User, error) {
 	u := User{Sub: sub}
 	var email sql.NullString
-	err := s.q.QueryRowContext(ctx, `SELECT display_name, email, email_verified FROM users WHERE sub = ?`, sub).
-		Scan(&u.Name, &email, &u.EmailVerified)
+	err := s.q.QueryRowContext(ctx, `SELECT display_name, email, email_verified, oidc_admin FROM users WHERE sub = ?`, sub).
+		Scan(&u.Name, &email, &u.EmailVerified, &u.OIDCAdmin)
 	u.Email = email.String
 	return u, notFound(err)
 }

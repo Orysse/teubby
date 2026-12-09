@@ -22,6 +22,7 @@ type Config struct {
 	OIDCClientSecret string
 	AdminSubs        map[string]bool
 	AdminEmails      map[string]bool
+	AdminGroup       string // OIDC group whose members are admins; checked at login
 	DBPath           string
 	YtDlpPath        string
 	PresenceGrace    time.Duration
@@ -95,6 +96,7 @@ func Load() (Config, error) {
 	if err != nil {
 		errs = append(errs, err)
 	}
+	c.AdminGroup = os.Getenv("TEUBBY_ADMIN_GROUP")
 	c.DBPath = get("TEUBBY_DB_PATH", "", true)
 	c.YtDlpPath = get("TEUBBY_YTDLP_PATH", "", true)
 	c.PresenceGrace = dur("TEUBBY_PRESENCE_GRACE", "150s")

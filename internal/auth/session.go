@@ -169,7 +169,7 @@ func (s *Sessions) RequirePlayer(next http.Handler) http.Handler {
 // IsAdmin is computed from the current config on every request and command,
 // never cached. Emails only count when the IdP marked them verified.
 func IsAdmin(cfg config.Config, u store.User) bool {
-	return cfg.AdminSubs[u.Sub] || (u.EmailVerified && u.Email != "" && cfg.AdminEmails[strings.ToLower(u.Email)])
+	return u.OIDCAdmin || cfg.AdminSubs[u.Sub] || (u.EmailVerified && u.Email != "" && cfg.AdminEmails[strings.ToLower(u.Email)])
 }
 
 // Logout handles POST /auth/logout.

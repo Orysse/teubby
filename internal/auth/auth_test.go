@@ -464,3 +464,21 @@ func TestLimiterTableFull(t *testing.T) {
 		t.Fatal("full table must fail closed")
 	}
 }
+
+func TestAdminGroupClaim(t *testing.T) {
+	e := newEnv(t)
+	e.sess.Cfg.AdminGroup = "admins"
+	for _, c := range []struct {
+		groups []string
+		want   bool
+	}{{[]string{"users", "admins"}, true}, {[]string{"users"}, false}, {nil, false}} {
+		e.idp.claims = map[string]any{"groups": c.groups}
+		if w := e.login(t, nil); w.Code != http.StatusFound {
+			t.Fatalf("login: %d", w.Code)
+		}
+		u, err := e.st.User(context.Background(), "alice-sub")
+		if err != nil || u.OIDCAdmin != c.want || IsAdmin(e.sess.Cfg, u) != c.want {
+			t.Fatalf("groups %v: admin=%v want %v (%v)", c.groups, u.OIDCAdmin, c.want, err)
+		}
+	}
+}

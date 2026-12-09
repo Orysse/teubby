@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,10 +32,14 @@ func NewOIDC(ctx context.Context, sessions *Sessions) (*OIDC, error) {
 	if err != nil {
 		return nil, err
 	}
+	scopes := []string{oidc.ScopeOpenID, "profile", "email"}
+	if cfg.AdminGroup != "" {
+		scopes = append(scopes, "groups")
+	}
 	return &OIDC{
 		oauth: oauth2.Config{
 			ClientID: cfg.OIDCClientID, ClientSecret: cfg.OIDCClientSecret, Endpoint: p.Endpoint(),
-			RedirectURL: cfg.PublicOrigin + "/auth/callback", Scopes: []string{oidc.ScopeOpenID, "profile", "email"},
+			RedirectURL: cfg.PublicOrigin + "/auth/callback", Scopes: scopes,
 		},
 		verifier: p.Verifier(&oidc.Config{ClientID: cfg.OIDCClientID, Now: sessions.Now}),
 		sessions: sessions,
@@ -91,15 +96,17 @@ func (o *OIDC) callback(w http.ResponseWriter, r *http.Request) error {
 		return errors.New("nonce mismatch")
 	}
 	var claims struct {
-		Name              string `json:"name"`
-		PreferredUsername string `json:"preferred_username"`
-		Email             string `json:"email"`
-		EmailVerified     any    `json:"email_verified"`
+		Name              string   `json:"name"`
+		PreferredUsername string   `json:"preferred_username"`
+		Email             string   `json:"email"`
+		EmailVerified     any      `json:"email_verified"`
+		Groups            []string `json:"groups"`
 	}
 	if err := idt.Claims(&claims); err != nil {
 		return err
 	}
 	u := store.User{Sub: idt.Subject, Name: claims.Name, Email: claims.Email, EmailVerified: claims.EmailVerified == true}
+	u.OIDCAdmin = o.sessions.Cfg.AdminGroup != "" && slices.Contains(claims.Groups, o.sessions.Cfg.AdminGroup)
 	for _, n := range []string{claims.PreferredUsername, claims.Email, idt.Subject} {
 		if u.Name == "" {
 			u.Name = n

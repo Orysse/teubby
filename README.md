@@ -55,6 +55,7 @@ The room PC stays on NixOS:
 | `TEUBBY_OIDC_ISSUER`, `TEUBBY_OIDC_CLIENT_ID` | required | discovery runs at startup: the issuer must be reachable |
 | `TEUBBY_OIDC_CLIENT_SECRET_FILE` | required | file containing the secret |
 | `TEUBBY_ADMINS` | empty | `sub:<v>,email:<v>` (email only if verified) |
+| `TEUBBY_ADMIN_GROUP` | empty | OIDC group (claim `groups`, scope `groups` requested when set) whose members are admins. Read at login: removal from the group takes effect at the next login. |
 | `TEUBBY_DB_PATH` | required (image: `/data/teubby.db`) | SQLite file; backups go next to it in `backups/` |
 | `TEUBBY_YTDLP_PATH` | required (image: `/bin/yt-dlp`) | yt-dlp binary |
 | `TEUBBY_PRESENCE_GRACE` | `150s` | time before an absent person's queue is deleted |
