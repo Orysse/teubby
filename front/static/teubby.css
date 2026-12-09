@@ -228,3 +228,7 @@ img { display: block; }
 .kiosk__title span { font-family: var(--ui); font-weight: 500; color: var(--on-blue-muted); margin-left: 12px; }
 .kiosk__next { font-size: 18px; font-weight: 500; white-space: nowrap; color: var(--on-blue-muted); }
 .kiosk__next strong { color: #fff; }
+/* Shown only when the browser blocks autoplay with sound (kiosk runs with the autoplay flag, so normally never). */
+.kiosk__start { margin-top: 24px; padding: 16px 32px; font: 700 24px/1 var(--display); color: var(--ink); background: var(--citron); border: 0; cursor: pointer; }
+.page-player .kiosk__start { cursor: pointer; }
+.kiosk__start:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }

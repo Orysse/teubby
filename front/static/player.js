@@ -66,6 +66,8 @@ function play(m) {
   const run = m.source === 'yt' ? ytPlay : m.source === 'sc' ? scPlay : null;
   if (!run) return fail(c, m.source === 'yt' ? 5 : 'sc_error');
   run(c).catch(() => { /* API script blocked or offline: the server's start timeout recovers */ });
+  // Autoplay with sound blocked (no user gesture yet): offer a click; one click unlocks the whole page session.
+  setTimeout(() => { if (cur === c && c.status === 'loading') $('idle-start').hidden = false; }, 4000);
 }
 
 // Stop everything. keepCur: called from play() just before the new play is installed.
@@ -76,6 +78,7 @@ function halt(keepCur) {
   scHolder.replaceChildren(); scHolder.hidden = true; sc = null;
   $('bar').hidden = true;
   $('idle').hidden = false;
+  $('idle-start').hidden = true;
   if (!keepCur) { $('idle-msg').textContent = "En attente d'un morceau"; $('idle-link').hidden = true; }
 }
 
@@ -83,6 +86,7 @@ function started(c) {
   if (cur !== c || c.status !== 'loading') return;
   c.status = 'playing';
   $('idle').hidden = true;
+  $('idle-start').hidden = true;
   $('bar').hidden = false;
   send({ type: 'started', play_id: c.play_id });
   drawBar();
@@ -182,3 +186,8 @@ function drawBar() {
 }
 setInterval(drawBar, 500);
 setInterval(() => { if (cur?.status === 'playing') send({ type: 'progress', play_id: cur.play_id, position_s: position(cur) }); }, 5000);
+$('idle-start').addEventListener('click', () => {
+  $('idle-start').hidden = true;
+  if (!cur || cur.status !== 'loading') return;
+  try { if (cur.source === 'yt') yt?.playVideo(); else sc?.play(); } catch { /* player not ready: the next play autoplays now that the page has a gesture */ }
+});
