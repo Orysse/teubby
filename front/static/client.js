@@ -2,6 +2,11 @@ import { connect } from './ws.js';
 import { srcTag } from './src.js';
 import { initAccount } from './account.js';
 import { h, fill, plural, toast, confirmDialog, loadSession } from './ui.js';
+import { slugFromPath, roomUrl, rememberRoom, renderRoomSelect, initRoomSelect, roomGuard } from './rooms.js';
+
+// "/" has no room: it sends you to one (home.js). Everything below is the room page /r/<slug>.
+const slug = slugFromPath();
+if (!slug) { await (await import('./home.js')).run(); await new Promise(() => {}); }
 
 const $ = (id) => document.getElementById(id);
 const ERRORS = {
@@ -18,6 +23,8 @@ const ERRORS = {
   busy: 'Le serveur est occupé. Réessaie dans un instant.',
   bad_request: 'Requête invalide.',
   internal_error: 'Erreur interne. Réessaie.',
+  last_room: 'Tu ne peux pas quitter ta dernière salle.',
+  room_not_found: "Cette salle n'existe plus.",
   folder_limit: 'Tu as déjà 20 dossiers.',
   folder_full: 'Ce dossier est plein (200 morceaux).',
   name_taken: 'Tu as déjà un dossier avec ce nom.',
@@ -32,7 +39,7 @@ const IMPORT_ERRORS = {
   source_disabled: "Spotify n'est pas configuré.",
   busy: 'Un import est déjà en cours.',
 };
-const FATAL = [4001, 4003];
+const FATAL = [4001, 4003, 4004];
 const MAX_QUEUE = 30, MAX_FOLDERS = 20, MAX_FOLDER_ITEMS = 200;
 
 let state = null;          // last `state` of the current connection
@@ -41,6 +48,7 @@ let pending = null;        // {id, before, playId, timer} while a queue.add runs
 let reqSeq = 0;
 let conn = { state: 'connecting' };
 let fatalCode = null;
+let leaving = false;       // room.leave sent: the next 4004 or rooms update is our own doing
 let newIds = new Set();
 let seenQueue = false;
 
@@ -72,19 +80,26 @@ const session = await loadSession();
 if (session) document.querySelector('.foot__logout input[name="csrf"]').value = session.csrf;
 
 // --- websocket ---
+const guard = roomGuard(slug, () => ws.stop());
+initRoomSelect(slug);
 const ws = connect({
-  path: '/ws/client',
+  path: `/ws/client?room=${encodeURIComponent(slug)}`,
   fatal: FATAL,
   onStatus: (s) => {
+    if (s.state === 'retry' && !state) guard.check(); // unknown room or not a member: the upgrade got a 404
     // Back after a drop: a running import is announced again by the server, or it ended while we were away.
     if (s.state === 'open' && conn.state === 'retry') { jobs.clear(); renderImports(); }
     if (s.state === 'open') checkVersion();
     conn = s; renderStrips(); renderStale();
   },
-  onFatal: (code) => { fatalCode = code; renderStrips(); renderStale(); },
+  onFatal: (code) => {
+    if (code === 4004) { guard.gone(leaving ? 'Tu as quitté cette salle.' : 'Tu as été retiré de cette salle.', ''); return; }
+    fatalCode = code; renderStrips(); renderStale();
+  },
   onMessage: (m) => {
     if (m.type === 'state') onState(m);
     else if (m.type === 'notice') toast(m.message, m.level);
+    else if (m.type === 'rooms') onRooms(m.rooms);
     else if (m.type === 'folders') onFolders(m);
     else if (m.type === 'search_results') onResults(m);
     else if (m.type === 'import_progress') onImportProgress(m);
@@ -101,6 +116,13 @@ function send(msg) {
 }
 
 initAccount({ toast, csrf: session?.csrf, local: session?.local === true });
+
+function onRooms(list) {
+  if (!Array.isArray(list)) return;
+  guard.setRooms(list);
+  renderRoomSelect(list, slug);
+  if (leaving && !list.some((r) => r.slug === slug)) guard.gone('Tu as quitté cette salle.', '', list);
+}
 
 function onError(m) {
   if (m.code === 'incompatible_version') { fatalCode = 'version'; renderStrips(); return; }
@@ -299,12 +321,24 @@ $('btn-vote').addEventListener('click', () => {
   send({ type: state.vote.i_voted ? 'vote.unskip' : 'vote.skip', play_id: state.now.play_id });
 });
 $('btn-leave').addEventListener('click', async () => {
-  if (await confirmDialog('Quitter la rotation ?', 'Ta file sera vidée. Tu pourras revenir en ajoutant un nouveau lien.', 'Je pars')) send({ type: 'leave' });
+  if (await confirmDialog('Quitter la rotation ?', 'Ta file sera vidée. Tu restes membre de la salle et tu pourras revenir en ajoutant un nouveau lien.', 'Je pars')) send({ type: 'leave' });
+});
+$('btn-room-leave').addEventListener('click', async () => {
+  const ok = await confirmDialog('Quitter cette salle ?',
+    '« Je pars » te retire seulement de la rotation : tu restes membre de la salle. Quitter la salle supprime ton appartenance : tu ne la verras plus dans tes salles et il te faudra un nouveau lien d’invitation pour y revenir.',
+    'Quitter la salle');
+  if (ok) { leaving = true; if (!send({ type: 'room.leave' })) leaving = false; }
 });
 
 // --- render ---
 function render() {
   const s = state;
+  rememberRoom(slug);
+  $('room-name').textContent = s.room.name || slug;
+  document.title = `Teubby - ${s.room.name || slug}`;
+  $('manage-link').hidden = !s.me.can_manage;
+  $('manage-link').href = `${roomUrl(slug)}/manage`;
+  $('btn-room-leave').hidden = false;
   $('me-name').textContent = s.me.name;
   $('me-admin').hidden = !s.me.is_admin;
   $('admin-link').hidden = !s.me.is_admin;
@@ -339,7 +373,7 @@ function renderOnAir() {
   $('onair-uploader').replaceChildren(srcTag(n.track.source), n.track.uploader);
   $('onair-owner').textContent = isMine ? 'toi' : n.owner.name;
   $('t-total').textContent = fmt(n.track.duration_s);
-  const canSkip = isMine || state.me.is_admin;
+  const canSkip = isMine || state.me.is_admin || state.me.can_manage;
   $('btn-skip').hidden = !canSkip;
   // Everyone but the owner can vote, admins included (they can also force-skip).
   $('vote').hidden = isMine;
@@ -362,7 +396,7 @@ function renderStrips() {
   if (fatalCode === 4003) msgs.push(['warn', 'Ta session a expiré.', h('a', { href: '/login', text: 'Se reconnecter' })]);
   else if (fatalCode === "version" || fatalCode === 4001) {
     msgs.push(['warn', 'Connexion fermée. ',
-      h('a', { href: '/', text: 'Recharger la page' })]);
+      h('a', { href: location.pathname, text: 'Recharger la page' })]);
   } else if (conn.state === 'retry' || conn.state === 'connecting') {
     msgs.push(['warn', state ? 'Connexion perdue, nouvelle tentative en cours. Les infos affichées peuvent être périmées.' : 'Connexion au serveur…']);
   }
@@ -371,7 +405,7 @@ function renderStrips() {
     if (g != null) msgs.push(['warn', `Reconnexion en cours : tu quittes la rotation dans ${g} s si tu ne reviens pas.`]);
     if (!state.room.player_online) msgs.push(['warn', 'Le lecteur de la salle est hors ligne : rien ne sera diffusé.']);
     else if (state.room.player_stalled) msgs.push(['warn', 'Le lecteur ne répond plus depuis un moment.']);
-    if (state.room.paused) msgs.push(['info', 'Lecture en pause par un admin.']);
+    if (state.room.paused) msgs.push(['info', 'Lecture en pause par un gestionnaire.']);
   }
   if (newVersion) msgs.push(['info', 'Nouvelle version disponible — ', h('button', { type: 'button', class: 'btn btn--small btn--quiet', 'data-focus': 'reload', text: 'Recharger', onclick: () => location.reload() })]);
   fill($('strips'), msgs.map(([lvl, text, extra]) => h('p', { class: `strip strip--${lvl}` }, text, extra)));

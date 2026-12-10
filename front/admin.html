@@ -15,8 +15,8 @@
 
 <header class="topbar">
   <div class="topbar__inner">
-    <span class="wordmark">Teubby</span>
-    <p class="topbar__user"><a class="topbar__link" href="/">← Retour à la salle</a></p>
+    <div class="topbar__left"><span class="wordmark">Teubby</span></div>
+    <p class="topbar__user"><a class="topbar__link" href="/">← Retour aux salles</a></p>
   </div>
 </header>
 
@@ -28,36 +28,25 @@
   <section class="denied" id="denied" aria-labelledby="h-denied" hidden>
     <h2 id="h-denied" tabindex="-1">Réservé aux admins</h2>
     <p>Ton compte n'a pas accès à cette page.</p>
-    <p><a href="/">← Retour à la salle</a></p>
+    <p><a href="/">← Retour aux salles</a></p>
   </section>
 
   <div class="adminpage__body" id="admin-body" hidden>
    <div class="adminpage__col">
-    <section class="panel" aria-labelledby="h-room">
-      <header class="panel__head"><h2 id="h-room">Salle</h2></header>
-      <dl class="kv">
-        <div class="kv__row">
-          <dt>Lecture</dt>
-          <dd id="room-paused"></dd>
-          <dd class="kv__act"><button type="button" class="btn btn--small btn--ghost" id="btn-pause"></button></dd>
-        </div>
-        <div class="kv__row">
-          <dt>Lecteur</dt>
-          <dd id="room-player"></dd>
-          <dd class="kv__act"></dd>
-        </div>
-        <div class="kv__row">
-          <dt>Morceau en cours</dt>
-          <dd id="room-now"></dd>
-          <dd class="kv__act"><button type="button" class="btn btn--small btn--ghost" id="btn-skip">Passer</button></dd>
-        </div>
-      </dl>
-    </section>
-
-    <section class="panel" aria-labelledby="h-files">
-      <header class="panel__head"><h2 id="h-files">Files</h2><span class="panel__meta" id="files-meta"></span></header>
-      <p class="hint" id="files-empty" hidden>Personne dans la rotation.</p>
-      <ol class="adminrot" id="files" tabindex="-1" aria-labelledby="h-files"></ol>
+    <section class="panel" aria-labelledby="h-rooms">
+      <header class="panel__head"><h2 id="h-rooms">Salles</h2><span class="panel__meta" id="rooms-meta"></span></header>
+      <div class="inv">
+        <form class="inv__form" id="room-form" novalidate>
+          <div class="inv__field"><label for="room-slug">Adresse (slug)</label><input class="input" id="room-slug" type="text" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="room-slug-hint"></div>
+          <div class="inv__field inv__field--wide"><label for="room-new-name">Nom</label><input class="input" id="room-new-name" type="text" autocomplete="off" placeholder="Salle du 3e étage"></div>
+          <p class="login__hint inv__hint" id="room-slug-hint">2 à 32 caractères : lettres minuscules, chiffres, tirets (pas au début ni à la fin).</p>
+          <button class="btn btn--primary" id="room-create" type="submit">Créer la salle</button>
+          <p class="field-error" id="room-error" role="alert" hidden></p>
+        </form>
+        <h3 class="inv__h" id="h-room-list">Toutes les salles</h3>
+        <p class="inv__empty" id="rooms-empty" hidden>Aucune salle.</p>
+        <ul class="inv__list" id="room-list" tabindex="-1" aria-labelledby="h-room-list"></ul>
+      </div>
     </section>
 
    </div>
@@ -68,6 +57,7 @@
         <form class="inv__form" id="invite-form" novalidate>
           <div class="inv__field"><label for="inv-days">Validité (jours)</label><input class="input" id="inv-days" type="number" inputmode="numeric" min="1" step="1" value="7" required></div>
           <div class="inv__field"><label for="inv-max">Utilisations max.</label><input class="input" id="inv-max" type="number" inputmode="numeric" min="1" step="1" placeholder="Illimité"></div>
+          <div class="inv__field inv__field--wide"><label for="inv-room">Salle (optionnel)</label><select class="input" id="inv-room"><option value="">Aucune salle</option></select></div>
           <div class="inv__field inv__field--wide"><label for="inv-note">Note</label><input class="input" id="inv-note" type="text" maxlength="60" autocomplete="off" placeholder="Pour qui ?"></div>
           <button class="btn btn--primary" id="inv-create" type="submit">Créer un lien</button>
           <p class="field-error" id="inv-error" role="alert" hidden></p>
@@ -95,6 +85,18 @@
 </main>
 
 <div class="toasts" id="toasts" role="status" aria-live="polite" aria-atomic="false"></div>
+
+<dialog class="dialog" id="name-dialog" aria-labelledby="name-title">
+  <form method="dialog" id="name-form">
+    <h2 id="name-title"></h2>
+    <label class="dialog__label" for="name-input">Nom de la salle</label>
+    <input class="input" id="name-input" autocomplete="off" spellcheck="false">
+    <div class="dialog__actions">
+      <button type="submit" class="btn btn--ghost" value="cancel" formnovalidate>Annuler</button>
+      <button type="submit" class="btn btn--primary" value="ok">Renommer</button>
+    </div>
+  </form>
+</dialog>
 
 <dialog class="dialog" id="confirm" aria-labelledby="confirm-title">
   <form method="dialog">

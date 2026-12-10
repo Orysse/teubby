@@ -15,8 +15,17 @@
 
 <header class="topbar">
   <div class="topbar__inner">
-    <span class="wordmark">Teubby</span>
-    <p class="topbar__user"><span id="me-name"></span> <span id="me-admin" class="badge" hidden>admin</span> <a class="topbar__link" id="admin-link" href="/admin" hidden>Admin</a></p>
+    <div class="topbar__left">
+      <span class="wordmark">Teubby</span>
+      <details class="roomsel" id="roomsel" hidden>
+        <summary class="roomsel__btn"><span class="sr-only">Salle actuelle : </span><span id="room-name"></span></summary>
+        <div class="roomsel__menu">
+          <p class="menu__title" id="roomsel-title">Changer de salle</p>
+          <ul id="room-list" aria-labelledby="roomsel-title"></ul>
+        </div>
+      </details>
+    </div>
+    <p class="topbar__user"><span id="me-name"></span> <span id="me-admin" class="badge" hidden>admin</span> <a class="topbar__link" id="manage-link" href="#" hidden>Gérer la salle</a> <a class="topbar__link" id="admin-link" href="/admin" hidden>Admin</a></p>
   </div>
 </header>
 
@@ -125,10 +134,21 @@
   </div>
 </main>
 
+<main class="adminpage" id="gone" hidden>
+  <section class="denied" id="gone-box" aria-labelledby="gone-title">
+    <h2 id="gone-title" tabindex="-1"></h2>
+    <p id="gone-text"></p>
+    <p class="field-error" id="gone-note" role="alert" hidden></p>
+    <ul class="roomlist" id="gone-links" aria-label="Tes salles"></ul>
+    <p id="gone-more" hidden><a href="/admin">Administration</a></p>
+  </section>
+</main>
+
 <footer class="foot">
   <div class="foot__inner">
     <button type="button" class="btn btn--ghost" id="btn-mirror" aria-pressed="false">Miroir muet : désactivé</button>
     <button type="button" class="btn btn--ghost btn--danger" id="btn-leave" hidden>Je pars</button>
+    <button type="button" class="btn btn--ghost btn--danger" id="btn-room-leave" hidden>Quitter cette salle</button>
     <button type="button" class="btn btn--ghost" id="btn-password" hidden>Changer le mot de passe</button>
     <form method="post" action="/auth/logout" class="foot__logout">
       <input type="hidden" name="csrf" value="">

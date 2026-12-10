@@ -16,7 +16,7 @@ server plays queues in round-robin (one track per person) on a kiosk in the room
    2. Rotation: names in play order with `queue_len`; me highlighted with "dans N morceaux".
    3. Add field: paste a URL, submit, inline error from `error.code`.
    4. My queue: dense list (thumbnail, title, uploader, duration, remove). Max 30.
-   5. Footer actions: "Je pars" (leave rotation, confirm), logout. Admin controls (pause/resume, clear a queue, invitations) live on `/admin`; the header shows an "Admin" link.
+   5. Footer actions: "Je pars" (leave rotation, confirm), logout. "Quitter cette salle" (membership, confirm). Room controls (pause/resume, clear a queue, room invitations, members) live on `/r/<slug>/manage` ("Gérer la salle" in the header for managers); global admin (rooms, account invitations) on `/admin`. The header has a room selector.
    6. Optional muted mirror (youtube-nocookie iframe), off by default, toggle.
    - States: nothing playing, player offline, player stalled, paused, disconnected/reconnecting
      (`grace_remaining_s`), notices (toast).

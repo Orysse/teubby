@@ -1,25 +1,25 @@
-// Admin "Invitations" and "Comptes locaux" sections (invite.* and account.* commands over the client WebSocket).
-// Moved out of account.js; used by the /admin page.
+// "Invitations" and "Comptes locaux" sections over the client WebSocket. Used by /admin (invite.*, account.*)
+// and by /r/<slug>/manage (room_invite.*, no accounts): `kind` is the command prefix.
 import { fill } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
-const ERRORS = { bad_request: 'Valeurs refusées par le serveur : vérifie la durée et le nombre d’utilisations.', forbidden: 'Réservé aux admins.' };
+const ERRORS = { bad_request: 'Valeurs refusées par le serveur : vérifie la durée et le nombre d’utilisations.', forbidden: 'Action non autorisée.', room_not_found: 'Salle introuvable.' };
 
 // expires_at / created_at may be RFC 3339 or Unix seconds.
-const when = (v, time) => {
+export const when = (v, time) => {
   const d = new Date(typeof v === 'number' ? v * 1000 : Date.parse(v));
   return Number.isNaN(d.getTime()) ? '?' : d.toLocaleString('fr-FR', time ? { dateStyle: 'medium', timeStyle: 'short' } : { dateStyle: 'medium' });
 };
 const isPast = (v) => (typeof v === 'number' ? v * 1000 : Date.parse(v)) < Date.now();
 
-export function initInvites({ h, send, toast, confirmDialog }) {
+export function initInvites({ h, send, toast, confirmDialog, kind = 'invite', accounts = true }) {
   let listReq = null, accReq = null, createReq = null, seq = 0;
   const rid = () => 'i' + ++seq;
 
   function refresh() {
-    listReq = rid(); accReq = rid();
-    send({ type: 'invite.list', request_id: listReq });
-    send({ type: 'account.list', request_id: accReq });
+    listReq = rid();
+    send({ type: `${kind}.list`, request_id: listReq });
+    if (accounts) { accReq = rid(); send({ type: 'account.list', request_id: accReq }); }
   }
 
   const setCreateError = (t) => { $('inv-error').textContent = t || ''; $('inv-error').hidden = !t; };
@@ -30,7 +30,10 @@ export function initInvites({ h, send, toast, confirmDialog }) {
     if (max !== null && (!Number.isInteger(max) || max < 1)) { setCreateError('Le nombre d’utilisations doit être un entier positif, ou vide pour illimité.'); $('inv-max').focus(); return; }
     setCreateError('');
     createReq = rid();
-    if (!send({ type: 'invite.create', request_id: createReq, days, max_uses: max, note: $('inv-note').value.trim() })) { createReq = null; return; }
+    const msg = { type: `${kind}.create`, request_id: createReq, days, max_uses: max, note: $('inv-note').value.trim() };
+    const room = $('inv-room')?.value; // admin page: optional room the invite also joins
+    if (room) msg.room = room;
+    if (!send(msg)) { createReq = null; return; }
     $('inv-create').disabled = true;
   });
 
@@ -48,10 +51,10 @@ export function initInvites({ h, send, toast, confirmDialog }) {
       return h('li', { class: 'inv__row' },
         h('div', { class: 'inv__main' },
           h('p', { class: 'inv__title' }, i.note || 'Sans note', status ? h('span', { class: 'inv__status', text: status }) : null),
-          h('p', { class: 'inv__meta', text: `${uses} · expire le ${when(i.expires_at, true)} · créé par ${i.created_by_name} le ${when(i.created_at)}` })),
+          h('p', { class: 'inv__meta', text: `${uses} · expire le ${when(i.expires_at, true)} · créé par ${i.created_by_name} le ${when(i.created_at)}${i.room_name || i.room ? ` · salle : ${i.room_name || i.room}` : ''}` })),
         i.revoked ? null : h('button', {
           type: 'button', class: 'btn btn--small btn--quiet btn--danger', text: 'Révoquer', 'aria-label': `Révoquer le lien ${i.note || 'sans note'}`,
-          onclick: () => { send({ type: 'invite.revoke', id: i.id }); toast('Lien révoqué.'); refresh(); },
+          onclick: () => { send({ type: `${kind}.revoke`, id: i.id }); toast('Lien révoqué.'); refresh(); },
         }));
     }));
   }
@@ -75,13 +78,13 @@ export function initInvites({ h, send, toast, confirmDialog }) {
     refresh,
     // Returns true when the message was ours.
     handle(m) {
-      if (m.type === 'invite_created' && m.request_id === createReq) {
+      if (m.type === `${kind}_created` && m.request_id === createReq) {
         createReq = null; $('inv-create').disabled = false;
-        $('inv-url').value = m.url; $('inv-new').hidden = false; $('inv-copy').textContent = 'Copier'; $('inv-copy').focus();
+        $('inv-url').value = new URL(m.url, location.origin).href; $('inv-new').hidden = false; $('inv-copy').textContent = 'Copier'; $('inv-copy').focus();
         $('invite-form').reset(); $('inv-days').value = '7';
         refresh();
-      } else if (m.type === 'invites' && m.request_id === listReq) renderInvites(m.invites || []);
-      else if (m.type === 'accounts' && m.request_id === accReq) renderAccounts(m.accounts || []);
+      } else if (m.type === `${kind}s` && m.request_id === listReq) renderInvites(m.invites || []);
+      else if (accounts && m.type === 'accounts' && m.request_id === accReq) renderAccounts(m.accounts || []);
       else if (m.type === 'error' && m.request_id && m.request_id === createReq) {
         createReq = null; $('inv-create').disabled = false; setCreateError(ERRORS[m.code] || m.message || 'Création impossible.');
       } else return false;

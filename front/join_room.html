@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="referrer" content="no-referrer">
+<title>Teubby - rejoindre une salle</title>
+<link rel="preload" href="/static/fonts/Raleway-VF.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/fonts/SpaceGrotesk-VF.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/teubby.css">
+<script type="module" src="/static/join_room.js"></script>
+</head>
+<body class="page-login">
+<main class="login">
+  <p class="wordmark wordmark--lg">Teubby</p>
+  <h1 class="login__title">Rejoindre une salle</h1>
+  <p class="login__note" id="jr-status" role="status">Vérification du lien…</p>
+  <button class="btn btn--ghost" type="button" id="jr-retry" hidden>Réessayer</button>
+  <div id="jr-invalid" hidden>
+    <p class="login__note login__note--error" role="alert">Ce lien n'est plus valable.</p>
+    <p class="login__note"><a href="/">Aller à mes salles</a></p>
+  </div>
+</main>
+</body>
+</html>

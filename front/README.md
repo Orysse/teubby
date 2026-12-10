@@ -1,15 +1,38 @@
 # teubby-front
 
-The pages of Teubby: the client (`/`), the admin page (`/admin`), the room player (`/player`) and the player login (`/player/login`), as plain HTML, CSS and ES modules, served by nginx. The server lives in [teubby-back](https://github.com/Orysse/teubby-back); its HTTP and WebSocket contract is in teubby-back's `docs/protocol.md`. Design notes: [BRIEF.md](BRIEF.md), [DESIGN.md](DESIGN.md).
+The pages of Teubby: the room page (`/r/<slug>`, `/` picks a room), the room manage page, the admin page (`/admin`), the room player (`/player`) and the player login (`/player/login`), as plain HTML, CSS and ES modules, served by nginx. The server lives in [teubby-back](https://github.com/Orysse/teubby-back); its HTTP and WebSocket contract is in teubby-back's `docs/protocol.md`. Design notes: [BRIEF.md](BRIEF.md), [DESIGN.md](DESIGN.md).
 
 ## Routing
 
-Both images share one host. The HTTPRoute sends `/ws/`, `/auth/`, `/api/`, `/healthz` and `POST /player/login` to teubby-back (`/login`, `/join` and `/admin` are not under `/auth/`, so they stay here), everything else here. This nginx serves:
+Both images share one host. The HTTPRoute sends `/ws/`, `/auth/`, `/api/`, `/healthz` and `POST /player/login` to teubby-back (`/login`, `/join`, `/join-room`, `/admin` and `/r/…` are not under `/auth/` or `/api/`, so they stay here), everything else here. This nginx serves:
 
 | Path | File |
 |---|---|
-| `GET /` | `index.html` |
-| `GET /admin` | `admin.html` (room controls, rotation queues, invitations and local accounts; admins only, the page checks `me.is_admin`) |
+| `GET /` | `index.html`; no room in the path, so `static/home.js` decides where to go (see below) |
+| `GET /r/<slug>` | `index.html`, the room page (nginx regex `^/r/[^/]+/?# teubby-front
+
+The pages of Teubby: the room page (`/r/<slug>`, `/` picks a room), the room manage page, the admin page (`/admin`), the room player (`/player`) and the player login (`/player/login`), as plain HTML, CSS and ES modules, served by nginx. The server lives in [teubby-back](https://github.com/Orysse/teubby-back); its HTTP and WebSocket contract is in teubby-back's `docs/protocol.md`. Design notes: [BRIEF.md](BRIEF.md), [DESIGN.md](DESIGN.md).
+
+## Routing
+
+Both images share one host. The HTTPRoute sends `/ws/`, `/auth/`, `/api/`, `/healthz` and `POST /player/login` to teubby-back (`/login`, `/join`, `/join-room`, `/admin` and `/r/…` are not under `/auth/` or `/api/`, so they stay here), everything else here. This nginx serves:
+
+| Path | File |
+|---|---|
+; the script reads the slug from the path) |
+| `GET /r/<slug>/manage` | `manage.html` (pause, queues, room invitations, members; room managers and admins; regex `^/r/[^/]+/manage# teubby-front
+
+The pages of Teubby: the room page (`/r/<slug>`, `/` picks a room), the room manage page, the admin page (`/admin`), the room player (`/player`) and the player login (`/player/login`), as plain HTML, CSS and ES modules, served by nginx. The server lives in [teubby-back](https://github.com/Orysse/teubby-back); its HTTP and WebSocket contract is in teubby-back's `docs/protocol.md`. Design notes: [BRIEF.md](BRIEF.md), [DESIGN.md](DESIGN.md).
+
+## Routing
+
+Both images share one host. The HTTPRoute sends `/ws/`, `/auth/`, `/api/`, `/healthz` and `POST /player/login` to teubby-back (`/login`, `/join`, `/join-room`, `/admin` and `/r/…` are not under `/auth/` or `/api/`, so they stay here), everything else here. This nginx serves:
+
+| Path | File |
+|---|---|
+) |
+| `GET /join-room` | `join_room.html` (join a room from an invite link, `#code=…`) |
+| `GET /admin` | `admin.html` (rooms, invitations and local accounts; global admins only, on the lobby socket) |
 | `GET /login` | `login.html` (Pocket-ID button + local sign-in form) |
 | `GET /join` | `join.html` (account creation from an invite link, `?code=…`) |
 | `GET /player` | `player.html` |
@@ -22,8 +45,12 @@ Anything else is a 404.
 
 ## How the pages find their session
 
+- Rooms. The room page opens `/ws/client?room=<slug>`; the lobby socket (`/ws/client`, no room) serves `/admin`. `static/rooms.js` holds what the pages share: `GET /api/rooms`, the header room selector, and the "gone" screen. If the socket fails before the first `state` (the back answers 404 for an unknown room or a non-member, which the browser only reports as a failed upgrade), the page checks `GET /api/rooms` and shows "Salle introuvable" when the slug is not listed. Close code 4004 shows "Tu as été retiré de cette salle." and does not reconnect. The page remembers the slug in `localStorage["teubby.room"]`.
+- `/` (`static/home.js`, loaded by `client.js` when the path has no slug): first completes a pending room invite (`sessionStorage["teubby.pendingRoomCode"]`, set by `/join-room` when you are not logged in; `POST /api/rooms/join` with the session CSRF token), then `GET /api/rooms` (401 goes to `/login`): the remembered room if still listed, the only room, a short list, or "Tu n'es membre d'aucune salle" (with an `/admin` link when `invite.list` is answered, i.e. for a global admin).
+- `/join-room#code=…` reads the code from the fragment, strips it from the address bar and never puts it in a URL or query: it goes in the JSON body of `POST /api/rooms/join`.
+- The lobby sends no `me`, so `/admin` finds out whether you are an admin by sending `invite.list` (answered, or `forbidden`). It lists rooms from the `rooms` message and assumes the back sends every room to a global admin.
 - `static/client.js` calls `GET /api/session` first. On 401 (or a player session) it goes to `/login`; on `{"kind":"user","csrf":…,"local":…}` it fills the logout form's hidden `csrf` field, shows "Changer le mot de passe" to local users (`POST /auth/local/password`, session CSRF), then opens `/ws/client`. Admins get an "Admin" link in the header.
-- `static/admin.js` runs the same session check and opens its own `/ws/client`. On 401 it goes to `/login`; if the first `state` says `me.is_admin` is false it shows "Réservé aux admins". Otherwise it drives `admin.pause`/`admin.resume`, `skip`, `admin.clear_queue` and, through `static/invites.js`, the `invite.*` and `account.*` commands. `static/ui.js` holds the DOM helpers, toasts, confirm dialog and session check shared by both pages.
+- `static/admin.js` runs the same session check and opens the lobby `/ws/client`. On 401 it goes to `/login`; a `forbidden` answer shows "Réservé aux admins". Otherwise it drives `room.create`/`rename`/`delete`/`set_role`/`members` and, through `static/invites.js`, the `invite.*` (with an optional room) and `account.*` commands. `static/manage.js` runs on the room socket for `me.can_manage` users: `admin.pause`/`admin.resume`, `skip`, `admin.clear_queue`, `member.*` and (through the same `invites.js`) `room_invite.*`; others see "Réservé aux gestionnaires de la salle". `static/ui.js` holds the DOM helpers, toasts, confirm dialog and session check shared by both pages.
 - `static/player.js` calls `GET /api/session`; on 401 it goes to `/player/login`, otherwise it opens `/ws/player`.
 - `static/player_login.js` calls `GET /api/prelogin`, which sets the `teubby_csrf_pre` cookie and returns the same token; the script puts it in the form and enables the submit button.
 
