@@ -4,11 +4,6 @@ URL: {{ .Values.publicOrigin }}
 {{- if not (or .Values.ingress.enabled .Values.httpRoute.enabled) }}
 (no ingress or httpRoute enabled: expose the services {{ include "teubby.fullname" . }}-back and {{ include "teubby.fullname" . }}-front yourself)
 {{- end }}
-{{- if .Values.ingress.enabled }}
-
-WARNING: with an Ingress, GET /player/login is served by the back, which only answers POST,
-so the kiosk login page does not load. Use httpRoute, or see the chart README.
-{{- end }}
 
 Create a kiosk token (shown once; one player per room):
   kubectl exec -n {{ .Release.Namespace }} deploy/{{ include "teubby.fullname" . }}-back -- teubby player create <name> --room <slug>

@@ -15,7 +15,8 @@ Both images share one public host; the gateway routes by path.
 | GET | `/static/…` | front | JS, CSS, fonts |
 | GET | `/api/session` | back | see below |
 | GET | `/api/prelogin` | back | see below |
-| POST | `/player/login` | back | form `csrf`, `token`; double-submit check against the `teubby_csrf_pre` cookie; 303 to `/player` with the `teubby_player` cookie, 403 on bad CSRF, 401 on bad token, 429 when rate-limited |
+| POST | `/auth/player/login` | back | form `csrf`, `token`; double-submit check against the `teubby_csrf_pre` cookie; 303 to `/player` with the `teubby_player` cookie, 403 on bad CSRF, 401 on bad token, 429 when rate-limited |
+| POST | `/player/login` | back | legacy alias of `POST /auth/player/login` for pages from before 0.9.0 (same handler and checks); removed after 1.0. Under `/auth/`, the new path needs no method-based routing, so a plain Ingress works |
 | GET | `/auth/login`, `/auth/callback` | back | OIDC code flow; the callback redirects to `/`, or to `/login?error=access_denied` (no session) when `auth.oidc.access_groups` is set and the user is in none of them and not an admin |
 | POST | `/auth/local/login`, `/auth/local/register`, `/auth/local/password` | back | local accounts, JSON, see [Local accounts](#local-accounts) |
 | POST | `/auth/local/invite` | back | invite check, see [Local accounts](#local-accounts) |
@@ -77,7 +78,7 @@ Disconnecting (`spotify.disconnect`) deletes the stored token; Spotify's API can
 
 ### `GET /api/prelogin`
 
-Sets the pre-login CSRF cookie `teubby_csrf_pre` (random, HttpOnly, Secure, SameSite=Strict, Path=/player/login, 10 min) and returns the same value as `{"csrf":"<token>"}`. The player login page puts it in the form's hidden `csrf` field before submitting to `POST /player/login`.
+Sets the pre-login CSRF cookie `teubby_csrf_pre` (random, HttpOnly, Secure, SameSite=Strict, Path=/auth/player/login, 10 min) and returns the same value as `{"csrf":"<token>"}`. The player login page puts it in the form's hidden `csrf` field before submitting to `POST /auth/player/login`. Until 1.0 the same token is also set in a second `teubby_csrf_pre` cookie with Path=/player/login (same flags), so a page from before 0.9.0 can still post to the legacy path; a successful login clears both.
 
 `GET /api/prelogin?for=local` does the same for the local login and registration forms: cookie `teubby_csrf_local`, Path=/auth/local, same flags. The page sends the value in the `X-CSRF-Token` header. Any other `for` value gets 400 `{"error":"bad_request"}`. Each cookie is only sent to its own path, so one token cannot be replayed on the other form.
 

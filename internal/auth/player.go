@@ -18,7 +18,7 @@ func CreatePlayer(ctx context.Context, st *store.Store, name string, roomID int6
 	return id, tok, err
 }
 
-// PlayerLogin handles POST /player/login.
+// PlayerLogin handles POST /auth/player/login (and the legacy POST /player/login).
 type PlayerLogin struct {
 	Sessions *Sessions
 	Limiter  *Limiter
@@ -50,7 +50,9 @@ func (p *PlayerLogin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.SetCookie(w, c)
-	http.SetCookie(w, &http.Cookie{Name: preLoginCookie, Value: "", Path: "/player/login", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
+	for _, p := range []string{PlayerLoginPath, LegacyPlayerLoginPath} {
+		preCookie(w, preLoginCookie, p, "", -1)
+	}
 	slog.Info("player login", "player", pl.ID, "ip", ip)
 	http.Redirect(w, r, "/player", http.StatusSeeOther)
 }

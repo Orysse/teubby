@@ -13,6 +13,12 @@ const (
 	localPreCookie   = "teubby_csrf_local"
 	localPath        = "/auth/local"
 	localPreLoginFor = "local"
+
+	// PlayerLoginPath is the kiosk login POST, under /auth/ so a plain Ingress sends it to the back
+	// (the GET page, /player/login, belongs to the front).
+	PlayerLoginPath = "/auth/player/login"
+	// LegacyPlayerLoginPath is the old POST path, kept for compatibility; remove after 1.0.
+	LegacyPlayerLoginPath = "/player/login"
 )
 
 // CSRFToken is the value returned by GET /api/session and sent back in the "csrf" field.
@@ -25,14 +31,24 @@ func CheckCSRF(se store.Session, got string) bool {
 
 func setPre(w http.ResponseWriter, name, path string) string {
 	tok := randomToken()
-	http.SetCookie(w, &http.Cookie{Name: name, Value: tok, Path: path, MaxAge: 600,
-		HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
+	preCookie(w, name, path, tok, 600)
 	return tok
 }
 
-// SetPreLoginCSRF issues the double-submit token for POST /player/login, which has no session yet
-// (served by GET /api/prelogin; the cookie is scoped to /player/login).
-func SetPreLoginCSRF(w http.ResponseWriter) string { return setPre(w, preLoginCookie, "/player/login") }
+// preCookie sets (maxAge > 0) or clears (maxAge < 0) a pre-login CSRF cookie.
+func preCookie(w http.ResponseWriter, name, path, value string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: path, MaxAge: maxAge,
+		HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
+}
+
+// SetPreLoginCSRF issues the double-submit token for POST /auth/player/login, which has no session yet
+// (served by GET /api/prelogin; the cookie is scoped to /auth/player/login). The same token is also
+// set for the legacy POST /player/login, so a page from before the move still logs in; remove after 1.0.
+func SetPreLoginCSRF(w http.ResponseWriter) string {
+	tok := setPre(w, preLoginCookie, PlayerLoginPath)
+	preCookie(w, preLoginCookie, LegacyPlayerLoginPath, tok, 600)
+	return tok
+}
 
 // SetLocalPreLoginCSRF is the same for POST /auth/local/{login,register}
 // (GET /api/prelogin?for=local; cookie teubby_csrf_local scoped to /auth/local).

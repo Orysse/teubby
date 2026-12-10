@@ -44,7 +44,9 @@ func New(d Deps) http.Handler {
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"csrf": set(w)})
 	})
-	mux.Handle("POST /player/login", d.PlayerLogin)
+	mux.Handle("POST "+auth.PlayerLoginPath, d.PlayerLogin)
+	// Old kiosk login pages post here; remove after 1.0.
+	mux.Handle("POST "+auth.LegacyPlayerLoginPath, d.PlayerLogin)
 	if !d.Cfg.Policy.LocalAccountsOff {
 		mux.HandleFunc("POST /auth/local/login", d.Local.Login)
 		mux.HandleFunc("POST /auth/local/password", d.Local.Password)

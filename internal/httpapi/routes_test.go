@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
@@ -60,9 +61,14 @@ func TestRoutes(t *testing.T) {
 			t.Errorf("GET %s: %d, want 404/405", path, w.Code)
 		}
 	}
-	// POST /player/login is routed (403: no CSRF), not 405/404
-	if w := do(h, "POST", "/player/login", "token=x"); w.Code != http.StatusForbidden {
-		t.Errorf("POST /player/login: %d", w.Code)
+	// Both player login POSTs are routed (403: no CSRF), not 405/404; GET /auth/player/login is not.
+	for _, path := range []string{"/auth/player/login", "/player/login"} {
+		if w := do(h, "POST", path, "token=x"); w.Code != http.StatusForbidden {
+			t.Errorf("POST %s: %d", path, w.Code)
+		}
+	}
+	if w := get(h, "/auth/player/login"); w.Code != http.StatusMethodNotAllowed {
+		t.Errorf("GET /auth/player/login: %d", w.Code)
 	}
 	if w := do(h, "POST", "/api/session", ""); w.Code != http.StatusMethodNotAllowed {
 		t.Errorf("POST /api/session: %d", w.Code)
@@ -124,27 +130,55 @@ func TestPreloginRoundTrip(t *testing.T) {
 	w := get(h, "/api/prelogin")
 	var body struct{ CSRF string }
 	json.Unmarshal(w.Body.Bytes(), &body)
-	var pre *http.Cookie
+	// One cookie per login path, same token, same flags.
+	pres := map[string]*http.Cookie{}
 	for _, c := range w.Result().Cookies() {
 		if c.Name == "teubby_csrf_pre" {
-			pre = c
+			pres[c.Path] = c
 		}
 	}
-	if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || pre == nil || body.CSRF == "" || pre.Value != body.CSRF ||
-		pre.Path != "/player/login" || !pre.HttpOnly || !pre.Secure || pre.SameSite != http.SameSiteStrictMode {
-		t.Fatalf("prelogin: %d %v %+v", w.Code, body, pre)
+	if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || body.CSRF == "" || len(pres) != 2 {
+		t.Fatalf("prelogin: %d %v %+v", w.Code, body, pres)
 	}
+	for _, path := range []string{"/auth/player/login", "/player/login"} {
+		if p := pres[path]; p == nil || p.Value != body.CSRF || !p.HttpOnly || !p.Secure || p.SameSite != http.SameSiteStrictMode || p.MaxAge != 600 {
+			t.Fatalf("prelogin cookie for %s: %+v", path, p)
+		}
+	}
+	// What a browser does with them: sent to both POST paths, nowhere else.
+	jar, _ := cookiejar.New(nil)
+	at := func(path string) *url.URL { u, _ := url.Parse("https://teubby.example.com" + path); return u }
+	jar.SetCookies(at("/api/prelogin"), w.Result().Cookies())
+	for path, want := range map[string]int{"/auth/player/login": 1, "/player/login": 1, "/api/session": 0, "/auth/local/login": 0, "/player": 0} {
+		if got := jar.Cookies(at(path)); len(got) != want || (want == 1 && got[0].Value != body.CSRF) {
+			t.Errorf("cookies sent to %s: %v", path, got)
+		}
+	}
+	pre := pres["/auth/player/login"]
 
 	form := func(csrf string) string { return url.Values{"csrf": {csrf}, "token": {tok}}.Encode() }
-	if w := do(h, "POST", "/player/login", form("other"), pre); w.Code != http.StatusForbidden {
+	if w := do(h, "POST", "/auth/player/login", form("other"), pre); w.Code != http.StatusForbidden {
 		t.Errorf("mismatched csrf: %d", w.Code)
 	}
-	if w := do(h, "POST", "/player/login", form(body.CSRF)); w.Code != http.StatusForbidden {
+	if w := do(h, "POST", "/auth/player/login", form(body.CSRF)); w.Code != http.StatusForbidden {
 		t.Errorf("missing cookie: %d", w.Code)
 	}
-	w = do(h, "POST", "/player/login", form(body.CSRF), pre)
+	// The legacy path still logs in (remove after 1.0).
+	if w := do(h, "POST", "/player/login", form(body.CSRF), pres["/player/login"]); w.Code != http.StatusSeeOther {
+		t.Errorf("legacy login: %d", w.Code)
+	}
+	w = do(h, "POST", "/auth/player/login", form(body.CSRF), pre)
 	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/player" {
 		t.Fatalf("login: %d %s", w.Code, w.Header().Get("Location"))
+	}
+	cleared := map[string]bool{}
+	for _, c := range w.Result().Cookies() {
+		if c.Name == "teubby_csrf_pre" && c.MaxAge < 0 {
+			cleared[c.Path] = true
+		}
+	}
+	if !cleared["/auth/player/login"] || !cleared["/player/login"] {
+		t.Errorf("pre-login cookies not cleared: %v", cleared)
 	}
 	var pc *http.Cookie
 	for _, c := range w.Result().Cookies() {

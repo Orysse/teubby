@@ -128,7 +128,9 @@ func newEnv(t *testing.T) *env {
 	e.mux.Handle("GET /user", e.sess.RequireUser(ok))
 	e.mux.Handle("GET /player", e.sess.RequirePlayer(ok))
 	e.mux.HandleFunc("GET /player/login", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(SetPreLoginCSRF(w))) })
-	e.mux.Handle("POST /player/login", &PlayerLogin{Sessions: e.sess, Limiter: e.limit, Trusted: cfg.TrustedProxies})
+	pl := &PlayerLogin{Sessions: e.sess, Limiter: e.limit, Trusted: cfg.TrustedProxies}
+	e.mux.Handle("POST "+PlayerLoginPath, pl)
+	e.mux.Handle("POST "+LegacyPlayerLoginPath, pl)
 	return e
 }
 
@@ -302,7 +304,7 @@ func (e *env) playerToken(t *testing.T) (int64, string) {
 }
 
 func (e *env) playerLogin(remote, xff, csrfCookie, csrfForm, token string) *httptest.ResponseRecorder {
-	r := httptest.NewRequest("POST", "/player/login", strings.NewReader(url.Values{"csrf": {csrfForm}, "token": {token}}.Encode()))
+	r := httptest.NewRequest("POST", PlayerLoginPath, strings.NewReader(url.Values{"csrf": {csrfForm}, "token": {token}}.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.RemoteAddr = remote
 	if xff != "" {

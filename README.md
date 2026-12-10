@@ -41,7 +41,7 @@ There is one version for the back, the front and the chart: the `VERSION` file a
 
 ## Kubernetes
 
-- **Routing** (HTTPRoute, same host as the front): `/ws/`, `/auth/`, `/api/`, `/healthz` and `POST /player/login` go to this service; everything else goes to the front. The backend must accept WebSocket upgrades.
+- **Routing** (Ingress or HTTPRoute, same host as the front): `/ws/`, `/auth/`, `/api/` and `/healthz` go to this service (the kiosk login form posts to `/auth/player/login`); everything else goes to the front. Until 1.0 the back also accepts the old `POST /player/login`; an HTTPRoute can keep routing it there. The backend must accept WebSocket upgrades.
 - **Data**: mount a volume on `/data` (the image sets `TEUBBY_DB_PATH=/data/teubby.db`), writable by uid/gid 65534 (`fsGroup: 65534`). Run **one replica** (SQLite, and the rooms' state lives in the process); use `strategy: Recreate`.
 - **Backups**: `serve` writes `<db dir>/backups/teubby-YYYYMMDD.db` once a day (checked at startup and every hour) and keeps the 7 newest. Copy that directory off the volume if you want off-site copies.
 - **Secret**: mount the OIDC client secret as a file and point `TEUBBY_OIDC_CLIENT_SECRET_FILE` at it. The Pocket-ID client's callback URL is `https://<host>/auth/callback`.

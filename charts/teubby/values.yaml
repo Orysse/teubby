@@ -151,8 +151,8 @@ containerSecurityContext:
     drop: ["ALL"]
 
 # Exposure: enable ONE of ingress or httpRoute. Both send /ws/, /auth/, /api/, /healthz to the back
-# and everything else to the front. POST /player/login also goes to the back with httpRoute only
-# (see the README: an Ingress cannot match on the method).
+# and everything else to the front (the kiosk login posts to /auth/player/login). httpRoute also sends
+# the legacy POST /player/login to the back.
 ingress:
   enabled: false
   className: ""

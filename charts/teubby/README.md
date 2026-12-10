@@ -65,10 +65,7 @@ kubectl create secret generic teubby-token-key --from-literal=key="$(openssl ran
 
 Enable one of `ingress` or `httpRoute`. Both send `/ws/`, `/auth/`, `/api/` and `/healthz` to the back and everything else to the front.
 
-**`/player/login` (the kiosk login) needs a method match.** The page is `GET /player/login` (front), the form submits `POST /player/login` (back). The front's nginx only serves static files (it answers 403 to anything but GET, it does not proxy), and an Ingress cannot route by method. So:
-
-- `httpRoute` routes `/player/login` to the back for POST only. Everything works.
-- `ingress` routes `/player/login` (Exact) to the back, so the POST works and the GET page does not (the back answers 405). With plain Ingress the kiosk cannot use the login page. Workarounds: use `httpRoute`, or add a controller-specific rule outside the chart (for ingress-nginx, a `server-snippet` sending GET `/player/login` to the front, when snippets are allowed).
+The kiosk login page is `GET /player/login` (front); its form posts to `/auth/player/login`, which is under `/auth/` and goes to the back with either option. `httpRoute` also keeps the old `POST /player/login` rule for pages from before 0.9.0 (to be removed after 1.0). Kiosks already logged in keep their 365-day session.
 
 WebSockets: ingress-nginx needs no upgrade configuration, but its default 60 s proxy timeouts cut idle sockets. Set `nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"` and `proxy-send-timeout: "3600"`. The HTTPRoute sets `timeouts.request: 0s` on `/ws/`.
 

@@ -1,8 +1,6 @@
 {{- if .Values.ingress.enabled }}
 {{- $fn := include "teubby.fullname" . -}}
 {{- $host := .Values.ingress.host | default (include "teubby.host" .) -}}
-# /player/login is routed to the back (POST only there): an Ingress cannot match on the method,
-# so the GET page of the front is not reachable through this Ingress (see the chart README).
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -30,12 +28,10 @@ spec:
             backend:
               service: { name: {{ $fn }}-back, port: { name: http } }
           {{- end }}
-          {{- range $path := list "/healthz" "/player/login" }}
-          - path: {{ $path }}
+          - path: /healthz
             pathType: Exact
             backend:
               service: { name: {{ $fn }}-back, port: { name: http } }
-          {{- end }}
           - path: /
             pathType: Prefix
             backend:

@@ -4,7 +4,7 @@ The pages of Teubby: the room page (`/r/<slug>`, `/` picks a room), the room man
 
 ## Routing
 
-Both images share one host. The HTTPRoute sends `/ws/`, `/auth/`, `/api/`, `/healthz` and `POST /player/login` to the back (`/login`, `/join`, `/join-room`, `/admin` and `/r/…` are not under `/auth/` or `/api/`, so they stay here), everything else here. This nginx serves:
+Both images share one host. The Ingress or HTTPRoute sends `/ws/`, `/auth/`, `/api/` and `/healthz` to the back (the HTTPRoute also sends the legacy `POST /player/login`) (`/login`, `/join`, `/join-room`, `/admin` and `/r/…` are not under `/auth/` or `/api/`, so they stay here), everything else here. This nginx serves:
 
 | Path | File |
 |---|---|
@@ -32,7 +32,7 @@ Anything else is a 404.
 - `static/client.js` calls `GET /api/session` first. On 401 (or a player session) it goes to `/login`; on `{"kind":"user","csrf":…,"local":…}` it fills the logout form's hidden `csrf` field, shows "Changer le mot de passe" to local users (`POST /auth/local/password`, session CSRF), then opens `/ws/client`. Admins get an "Admin" link in the header.
 - `static/admin.js` runs the same session check and opens the lobby `/ws/client`. On 401 it goes to `/login`; a `forbidden` answer shows "Réservé aux admins". Otherwise it drives `room.create`/`rename`/`delete`/`set_role`/`members` and, through `static/invites.js`, the `invite.*` (with an optional room) and `account.*` commands. `static/manage.js` runs on the room socket for `me.can_manage` users: `admin.pause`/`admin.resume`, `skip`, `admin.clear_queue`, `member.*` and (through the same `invites.js`) `room_invite.*`; others see "Réservé aux gestionnaires de la salle". `static/ui.js` holds the DOM helpers, toasts, confirm dialog and session check shared by both pages.
 - `static/player.js` calls `GET /api/session`; on 401 it goes to `/player/login`, otherwise it opens `/ws/player`.
-- `static/player_login.js` calls `GET /api/prelogin`, which sets the `teubby_csrf_pre` cookie and returns the same token; the script puts it in the form and enables the submit button.
+- `static/player_login.js` calls `GET /api/prelogin`, which sets the `teubby_csrf_pre` cookie (scoped to `/auth/player/login`) and returns the same token; the script puts it in the form, which posts to `/auth/player/login` (the back), and enables the submit button.
 
 - `static/login.js` and `static/join.js` (via `static/local_auth.js`) call `GET /api/prelogin?for=local` (the route lives in one constant) and send its token as `X-CSRF-Token` on `POST /auth/local/login` and `/auth/local/register`. `/join` reads `code` from the URL, validates it with `GET /auth/local/invite`, then strips it from the address bar.
 
