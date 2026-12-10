@@ -4,11 +4,13 @@ The pages of Teubby: the client (`/`), the room player (`/player`) and the playe
 
 ## Routing
 
-Both images share one host. The HTTPRoute sends `/ws/`, `/auth/`, `/api/`, `/healthz` and `POST /player/login` to teubby-back, everything else here. This nginx serves:
+Both images share one host. The HTTPRoute sends `/ws/`, `/auth/`, `/api/`, `/healthz` and `POST /player/login` to teubby-back (`/login` and `/join` are not under `/auth/`, so they stay here), everything else here. This nginx serves:
 
 | Path | File |
 |---|---|
 | `GET /` | `index.html` |
+| `GET /login` | `login.html` (Pocket-ID button + local sign-in form) |
+| `GET /join` | `join.html` (account creation from an invite link, `?code=…`) |
 | `GET /player` | `player.html` |
 | `GET /player/login` | `player_login.html` (any other method: 403) |
 | `GET /static/…` | JS, CSS, fonts (with their OFL licences) |
@@ -19,9 +21,11 @@ Anything else is a 404.
 
 ## How the pages find their session
 
-- `static/client.js` calls `GET /api/session` first. On 401 (or a player session) it goes to `/auth/login`; on `{"kind":"user","csrf":…}` it fills the logout form's hidden `csrf` field, then opens `/ws/client`.
+- `static/client.js` calls `GET /api/session` first. On 401 (or a player session) it goes to `/login`; on `{"kind":"user","csrf":…,"local":…}` it fills the logout form's hidden `csrf` field, shows "Changer le mot de passe" to local users (`POST /auth/local/password`, session CSRF), then opens `/ws/client`. For admins, `static/account.js` adds the collapsible "Invitations" section (`invite.*` and `account.*` WS commands).
 - `static/player.js` calls `GET /api/session`; on 401 it goes to `/player/login`, otherwise it opens `/ws/player`.
 - `static/player_login.js` calls `GET /api/prelogin`, which sets the `teubby_csrf_pre` cookie and returns the same token; the script puts it in the form and enables the submit button.
+
+- `static/login.js` and `static/join.js` (via `static/local_auth.js`) call `GET /api/prelogin?for=local` (the route lives in one constant) and send its token as `X-CSRF-Token` on `POST /auth/local/login` and `/auth/local/register`. `/join` reads `code` from the URL, validates it with `GET /auth/local/invite`, then strips it from the address bar.
 
 No inline script or style: the CSP in `nginx.conf` forbids them. It also allows the YouTube IFrame API, the SoundCloud widget, the youtube-nocookie mirror, ytimg/sndcdn thumbnails and the same-host `wss://` connection. `Permissions-Policy` allows autoplay (and EME for YouTube) for the page and the player iframes only.
 

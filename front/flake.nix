@@ -1,5 +1,5 @@
 {
-  description = "teubby-front: Teubby's pages (client, player, player login), served by nginx";
+  description = "teubby-front: Teubby's pages (client, login, join, player, player login), served by nginx";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -25,6 +25,8 @@
               root = ./.;
               fileset = pkgs.lib.fileset.unions [
                 ./index.html
+                ./login.html
+                ./join.html
                 ./player.html
                 ./player_login.html
                 ./static

@@ -1,5 +1,6 @@
 import { connect } from './ws.js';
 import { srcTag } from './src.js';
+import { initAccount } from './account.js';
 
 const $ = (id) => document.getElementById(id);
 const ERRORS = {
@@ -109,15 +110,17 @@ async function checkVersion() {
 setInterval(checkVersion, 5 * 60 * 1000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) checkVersion(); });
 
-// --- session: the back says which cookie we carry; the CSRF token is only for the logout form ---
+// --- session: the back says which cookie we carry; the CSRF token serves the logout form and the password change ---
+let session = null;
 {
   const res = await fetch('/api/session', { credentials: 'same-origin', cache: 'no-store' }).catch(() => null);
   const me = res?.ok ? await res.json().catch(() => null) : null;
   if (res?.status === 401 || (me && me.kind !== 'user')) {
-    location.replace('/auth/login');
+    location.replace('/login');
     await new Promise(() => {}); // never connect the WebSocket while the browser navigates away
   }
   // 503 or network error: carry on, the WebSocket reports the problem and logout needs a reload.
+  session = me;
   if (me) document.querySelector('.foot__logout input[name="csrf"]').value = me.csrf;
 }
 
@@ -141,6 +144,7 @@ const ws = connect({
     else if (m.type === 'import_done') onImportDone(m);
     else if (m.type === 'spotify') onSpotify(m);
     else if (m.type === 'spotify_playlists') onSpotifyPlaylists(m);
+    else if (account.handle(m)) { /* invites, accounts */ }
     else if (m.type === 'error') onError(m);
   },
 });
@@ -149,6 +153,8 @@ function send(msg) {
   if (!ws.send(msg)) { toast('Connexion perdue, action non envoyée.', 'warn'); return false; }
   return true;
 }
+
+const account = initAccount({ h, send, toast, confirmDialog, csrf: session?.csrf, local: session?.local === true });
 
 function onError(m) {
   if (m.code === 'incompatible_version') { fatalCode = 'version'; renderStrips(); return; }
@@ -363,6 +369,7 @@ function render() {
   $('btn-pause').hidden = !s.me.is_admin;
   $('btn-pause').textContent = s.room.paused ? 'Reprendre la lecture' : 'Mettre en pause';
   $('btn-leave').hidden = !s.me.in_rotation;
+  account.setAdmin(s.me.is_admin);
   renderStale();
   mirrorUpdate();
   tick();
@@ -409,7 +416,7 @@ function renderOnAir() {
 
 function renderStrips() {
   const msgs = [];
-  if (fatalCode === 4003) msgs.push(['warn', 'Ta session a expiré.', h('a', { href: '/auth/login', text: 'Se reconnecter' })]);
+  if (fatalCode === 4003) msgs.push(['warn', 'Ta session a expiré.', h('a', { href: '/login', text: 'Se reconnecter' })]);
   else if (fatalCode === "version" || fatalCode === 4001) {
     msgs.push(['warn', 'Connexion fermée. ',
       h('a', { href: '/', text: 'Recharger la page' })]);
