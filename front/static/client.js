@@ -340,7 +340,8 @@ function render() {
   document.title = `Teubby - ${s.room.name || slug}`;
   $('manage-link').hidden = !s.me.can_manage;
   $('manage-link').href = `${roomUrl(slug)}/manage`;
-  $('btn-room-leave').hidden = false;
+  // Declarative mode: membership comes from the OIDC groups. The front cannot tell declared rooms from others, so hide it everywhere.
+  $('btn-room-leave').hidden = feat.rooms_mode === 'declarative';
   $('me-name').textContent = s.me.name;
   $('me-admin').hidden = !s.me.is_admin;
   $('admin-link').hidden = !s.me.is_admin;

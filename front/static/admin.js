@@ -25,6 +25,7 @@ const feat = features(session), declarative = feat.rooms_mode === 'declarative';
 $('panel-invites').hidden = !feat.account_invites;
 $('panel-accounts').hidden = !feat.local_accounts;
 $('room-form').hidden = declarative; $('rooms-note').hidden = !declarative; // declarative: rooms come from the OIDC groups, read-only
+$('inv-room').closest('.inv__field').hidden = declarative; // left on "Aucune salle": the invite joins no room
 
 let conn = { state: 'connecting' }, fatalCode = null, isAdmin = false, rooms = [], creating = null, seq = 0;
 const open = new Map();      // slug -> members[] | null: rooms whose "Membres" view is expanded
