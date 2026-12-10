@@ -102,14 +102,10 @@ func (s *Store) CreateRoom(ctx context.Context, slug, name string, now int64) (R
 		} else if n > 0 {
 			return ErrSlugTaken
 		}
-		res, err := tx.q.ExecContext(ctx, `INSERT INTO rooms (slug, name, created_at) VALUES (?, ?, ?)`, slug, name, now)
-		if err != nil {
+		if err := tx.q.QueryRowContext(ctx, `INSERT INTO rooms (slug, name, created_at) VALUES (?, ?, ?) RETURNING id`, slug, name, now).Scan(&r.ID); err != nil {
 			return err
 		}
-		if r.ID, err = res.LastInsertId(); err != nil {
-			return err
-		}
-		_, err = tx.q.ExecContext(ctx, `INSERT INTO room_state (room_id) VALUES (?)`, r.ID)
+		_, err := tx.q.ExecContext(ctx, `INSERT INTO room_state (room_id) VALUES (?)`, r.ID)
 		return err
 	})
 	return r, err
@@ -243,12 +239,10 @@ func (s *Store) UserRooms(ctx context.Context, sub string, all bool) ([]UserRoom
 // --- room invites ---
 
 func (s *Store) CreateRoomInvite(ctx context.Context, roomID int64, tokenHash []byte, createdBy string, now, expiresAt int64, maxUses *int, note string) (int64, error) {
-	res, err := s.q.ExecContext(ctx, `INSERT INTO room_invites (room_id, token_hash, created_by, created_at, expires_at, max_uses, note)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`, roomID, tokenHash, createdBy, now, expiresAt, maxUses, sql.NullString{String: note, Valid: note != ""})
-	if err != nil {
-		return 0, err
-	}
-	return res.LastInsertId()
+	var id int64
+	err := s.q.QueryRowContext(ctx, `INSERT INTO room_invites (room_id, token_hash, created_by, created_at, expires_at, max_uses, note)
+		VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`, roomID, tokenHash, createdBy, now, expiresAt, maxUses, sql.NullString{String: note, Valid: note != ""}).Scan(&id)
+	return id, err
 }
 
 // RevokeRoomInvite only touches an invite of this room: another room's id is ErrNotFound.
@@ -325,8 +319,9 @@ func (s *Store) ApplyDeclared(ctx context.Context, rooms map[string]string, now 
 // membership) in one transaction and returns what changed: room id to the
 // new role, "" for a removed membership. Unknown slugs are skipped.
 func (s *Store) SyncMembers(ctx context.Context, sub string, want map[string]string, now int64) (map[int64]string, error) {
-	changed := map[int64]string{}
+	var changed map[int64]string
 	err := s.WithTx(ctx, func(tx *Store) error {
+		changed = map[int64]string{} // reset: WithTx may rerun this on Postgres
 		for slug, role := range want {
 			r, err := tx.RoomBySlug(ctx, slug)
 			if errors.Is(err, ErrNotFound) {

@@ -22,6 +22,7 @@ import (
 
 	"teubby/internal/config"
 	"teubby/internal/store"
+	"teubby/internal/store/storetest"
 )
 
 var b64 = base64.RawURLEncoding
@@ -104,7 +105,7 @@ type env struct {
 }
 
 func newEnv(t *testing.T) *env {
-	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "t.db"))
+	st, err := store.Connect(context.Background(), storetest.PostgresURL(t), filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

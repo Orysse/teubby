@@ -158,8 +158,25 @@
       });
 
       checks = forAll (pkgs: {
-        # The package's checkPhase runs `go test ./...`.
+        # The package's checkPhase runs `go test ./...` (SQLite).
         teubby = self.packages.${pkgs.stdenv.hostPlatform.system}.teubby;
+        # The same tests on PostgreSQL: an ephemeral server on a unix socket in
+        # the sandbox; each test gets its own schema (internal/store/storetest).
+        teubby-postgres = self.packages.${pkgs.stdenv.hostPlatform.system}.teubby.overrideAttrs (old: {
+          pname = "teubby-postgres-check";
+          nativeCheckInputs = (old.nativeCheckInputs or [ ]) ++ [ pkgs.postgresql ];
+          preCheck = (old.preCheck or "") + ''
+            export PGDATA=$TMPDIR/pg
+            initdb -U teubby --auth=trust >/dev/null
+            pg_ctl -o "-k $TMPDIR -c listen_addresses= -c max_connections=300 -c fsync=off" -l $TMPDIR/pg.log -w start
+            createdb -h $TMPDIR -U teubby teubby
+            export TEUBBY_TEST_DATABASE_URL="postgres:///teubby?host=$TMPDIR&user=teubby"
+          '';
+          postCheck = ''
+            pg_ctl -m fast stop
+          ''
+          + (old.postCheck or "");
+        });
         # nginx -t on the front's real config, plus a syntax check of every JS file.
         front = pkgs.runCommand "teubby-front-check" { nativeBuildInputs = [ pkgs.nodejs ]; } ''
           ${pkgs.nginx}/bin/nginx -t -e stderr -c ${mkNginxConf pkgs}

@@ -7,13 +7,16 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"teubby/internal/store/storetest"
 )
 
 var ctx = context.Background()
 
+// open opens a fresh store: Postgres if TEUBBY_TEST_DATABASE_URL is set, SQLite otherwise.
 func open(t *testing.T) *Store {
 	t.Helper()
-	s, err := Open(ctx, filepath.Join(t.TempDir(), "t.db"))
+	s, err := Connect(ctx, storetest.PostgresURL(t), filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +194,11 @@ func TestPlayersRevoke(t *testing.T) {
 }
 
 func TestBackupRotation(t *testing.T) {
-	s := open(t)
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
 	dir := t.TempDir()
 	for _, day := range []string{"20260101", "20260102", "20260103", "20260104", "20260105", "20260106", "20260107", "20260108", "20260109"} {
 		if _, err := s.DailyBackup(ctx, dir, day); err != nil {
@@ -291,7 +298,7 @@ func TestMigrate4KeepsReferences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ms, _ := migrations()
+	ms, _ := migrations("sqlite")
 	for _, m := range append(ms[:3:3], `PRAGMA user_version = 3;
 		INSERT INTO users VALUES ('a', 'A', NULL, 0, 1, 1, 0);
 		INSERT INTO tracks VALUES ('yt:1', 'yt', '1', 'u', 'T', NULL, 60, NULL, 1);
@@ -326,5 +333,46 @@ func TestMigrate4KeepsReferences(t *testing.T) {
 	}
 	if got.GainDB = nd.GainDB; got != nd {
 		t.Fatalf("%+v", got)
+	}
+}
+
+func TestRebind(t *testing.T) {
+	for in, want := range map[string]string{
+		`SELECT 1`:                            `SELECT 1`,
+		`a = ? AND b IN (?, ?)`:               `a = $1 AND b IN ($2, $3)`,
+		`x LIKE 'a?%' AND y = ?`:              `x LIKE 'a?%' AND y = $1`,
+		`x = 'it''s ?' AND y = ? AND z = '?'`: `x = 'it''s ?' AND y = $1 AND z = '?'`,
+		`(? = '' OR role = ?)`:                `($1 = '' OR role = $2)`,
+	} {
+		if got := rebind(in); got != want {
+			t.Errorf("rebind(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestPostgresMigrateAndBackup(t *testing.T) {
+	u := storetest.PostgresURL(t)
+	if u == "" {
+		t.Skip("TEUBBY_TEST_DATABASE_URL not set")
+	}
+	s, err := OpenPostgres(ctx, u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LoadRoom(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := s.CreateRoom(ctx, "bb", "B", 1); err != nil || r.ID != 2 { // the identity starts after the seeded room 1
+		t.Fatalf("%+v %v", r, err)
+	}
+	if err := s.Backup(ctx, filepath.Join(t.TempDir(), "x.db")); !errors.Is(err, ErrPostgresBackup) {
+		t.Fatalf("backup on Postgres: %v", err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO schema_migrations (version) VALUES (99)`); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if _, err := OpenPostgres(ctx, u); err == nil {
+		t.Fatal("future schema accepted")
 	}
 }

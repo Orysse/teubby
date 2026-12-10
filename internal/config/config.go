@@ -2,9 +2,11 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/netip"
 	"net/url"
 	"os"
@@ -24,7 +26,8 @@ type Config struct {
 	AdminSubs           map[string]bool
 	AdminEmails         map[string]bool
 	AdminGroup          string // OIDC group whose members are admins; checked at login
-	DBPath              string
+	DBPath              string // SQLite file; "" when DatabaseURL is set
+	DatabaseURL         string // postgres:// URL; empty: SQLite. Never log it.
 	YtDlpPath           string
 	PresenceGrace       time.Duration
 	StartTimeout        time.Duration
@@ -107,7 +110,9 @@ func Load() (Config, error) {
 		errs = append(errs, err)
 	}
 	c.AdminGroup = os.Getenv("TEUBBY_ADMIN_GROUP")
-	c.DBPath = get("TEUBBY_DB_PATH", "", true)
+	if c.DatabaseURL, c.DBPath, err = loadDatabase(); err != nil {
+		errs = append(errs, err)
+	}
 	c.YtDlpPath = get("TEUBBY_YTDLP_PATH", "", true)
 	c.PresenceGrace = dur("TEUBBY_PRESENCE_GRACE", "150s")
 	c.StartTimeout = dur("TEUBBY_START_TIMEOUT", "45s")
@@ -139,9 +144,10 @@ func Load() (Config, error) {
 // LoadCLI reads only what the CLI subcommands need, so `kubectl exec … teubby player …`
 // works without the OIDC secret.
 func LoadCLI() (Config, error) {
-	c := Config{DBPath: os.Getenv("TEUBBY_DB_PATH"), PlaysRetention: 2160 * time.Hour}
-	if c.DBPath == "" {
-		return c, errors.New("TEUBBY_DB_PATH is required")
+	c := Config{PlaysRetention: 2160 * time.Hour}
+	var err error
+	if c.DatabaseURL, c.DBPath, err = loadDatabase(); err != nil {
+		return c, err
 	}
 	if v := os.Getenv("TEUBBY_PLAYS_RETENTION"); v != "" {
 		d, err := time.ParseDuration(v)
@@ -151,6 +157,64 @@ func LoadCLI() (Config, error) {
 		c.PlaysRetention = d
 	}
 	return c, nil
+}
+
+// loadDatabase picks the engine. Postgres: TEUBBY_DATABASE_URL, the trimmed
+// content of TEUBBY_DATABASE_URL_FILE, or else the URL built from
+// TEUBBY_DATABASE_HOST and its parts. SQLite at TEUBBY_DB_PATH otherwise.
+// Errors never include the URL or the password.
+func loadDatabase() (dbURL, path string, err error) {
+	dbURL = os.Getenv("TEUBBY_DATABASE_URL")
+	if f := os.Getenv("TEUBBY_DATABASE_URL_FILE"); f != "" {
+		if dbURL != "" {
+			return "", "", errors.New("TEUBBY_DATABASE_URL and TEUBBY_DATABASE_URL_FILE are exclusive")
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return "", "", fmt.Errorf("TEUBBY_DATABASE_URL_FILE: %w", err)
+		}
+		dbURL = strings.TrimSpace(string(b))
+	}
+	if dbURL == "" && os.Getenv("TEUBBY_DATABASE_HOST") != "" {
+		if dbURL, err = postgresURL(); err != nil {
+			return "", "", err
+		}
+	}
+	if dbURL != "" {
+		if !strings.HasPrefix(dbURL, "postgres://") && !strings.HasPrefix(dbURL, "postgresql://") {
+			return "", "", errors.New("TEUBBY_DATABASE_URL: must start with postgres:// or postgresql://")
+		}
+		return dbURL, "", nil
+	}
+	if path = os.Getenv("TEUBBY_DB_PATH"); path == "" {
+		return "", "", errors.New("TEUBBY_DB_PATH is required (or TEUBBY_DATABASE_URL for Postgres)")
+	}
+	return "", path, nil
+}
+
+// postgresURL builds the URL from TEUBBY_DATABASE_HOST, _PORT (5432), _NAME,
+// _USER, _SSLMODE (require) and _PASSWORD_FILE, escaping user and password.
+func postgresURL() (string, error) {
+	name, user, file := os.Getenv("TEUBBY_DATABASE_NAME"), os.Getenv("TEUBBY_DATABASE_USER"), os.Getenv("TEUBBY_DATABASE_PASSWORD_FILE")
+	if name == "" || user == "" || file == "" {
+		return "", errors.New("TEUBBY_DATABASE_HOST needs TEUBBY_DATABASE_NAME, TEUBBY_DATABASE_USER and TEUBBY_DATABASE_PASSWORD_FILE")
+	}
+	port := cmp.Or(os.Getenv("TEUBBY_DATABASE_PORT"), "5432")
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return "", errors.New("TEUBBY_DATABASE_PORT: must be a port number")
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return "", fmt.Errorf("TEUBBY_DATABASE_PASSWORD_FILE: %w", err)
+	}
+	u := url.URL{
+		Scheme:   "postgres",
+		User:     url.UserPassword(user, strings.TrimRight(string(b), "\r\n")), // spaces may belong to the password
+		Host:     net.JoinHostPort(os.Getenv("TEUBBY_DATABASE_HOST"), port),
+		Path:     "/" + name,
+		RawQuery: url.Values{"sslmode": {cmp.Or(os.Getenv("TEUBBY_DATABASE_SSLMODE"), "require")}}.Encode(),
+	}
+	return u.String(), nil
 }
 
 // NormalizeOrigin lowercases scheme and host, strips a trailing slash and

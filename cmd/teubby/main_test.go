@@ -6,13 +6,15 @@ import (
 	"testing"
 
 	"teubby/internal/store"
+	"teubby/internal/store/storetest"
 )
 
 func TestPlayerCreateRoom(t *testing.T) {
 	ctx := context.Background()
-	db := filepath.Join(t.TempDir(), "t.db")
+	db, u := filepath.Join(t.TempDir(), "t.db"), storetest.PostgresURL(t)
 	t.Setenv("TEUBBY_DB_PATH", db)
-	st, err := store.Open(ctx, db)
+	t.Setenv("TEUBBY_DATABASE_URL", u)
+	st, err := store.Connect(ctx, u, db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +32,7 @@ func TestPlayerCreateRoom(t *testing.T) {
 			t.Fatalf("%v accepted", args)
 		}
 	}
-	st, err = store.Open(ctx, db)
+	st, err = store.Connect(ctx, u, db)
 	if err != nil {
 		t.Fatal(err)
 	}

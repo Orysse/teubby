@@ -16,6 +16,7 @@ import (
 	"teubby/internal/auth"
 	"teubby/internal/config"
 	"teubby/internal/store"
+	"teubby/internal/store/storetest"
 	"teubby/internal/ws"
 )
 
@@ -24,7 +25,7 @@ func newHandler(t *testing.T) (http.Handler, *auth.Sessions) {
 }
 
 func newHandlerCfg(t *testing.T, p config.Policy) (http.Handler, *auth.Sessions) {
-	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "t.db"))
+	st, err := store.Connect(context.Background(), storetest.PostgresURL(t), filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

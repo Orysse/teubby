@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func setRequired(t *testing.T) {
@@ -47,6 +49,69 @@ func TestMissingRequired(t *testing.T) {
 	t.Setenv("TEUBBY_DB_PATH", "")
 	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "TEUBBY_DB_PATH") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestDatabaseURL(t *testing.T) {
+	setRequired(t)
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	t.Setenv("TEUBBY_DATABASE_URL_FILE", write("uri", "  postgresql://u:p@db:5432/app\n"))
+	if c, err := Load(); err != nil || c.DatabaseURL != "postgresql://u:p@db:5432/app" || c.DBPath != "" {
+		t.Fatalf("%q %q %v", c.DatabaseURL, c.DBPath, err)
+	}
+	t.Setenv("TEUBBY_DB_PATH", "") // not needed with Postgres
+	if c, err := LoadCLI(); err != nil || c.DatabaseURL == "" {
+		t.Fatalf("cli: %v", err)
+	}
+	t.Setenv("TEUBBY_DATABASE_URL", "postgres://x")
+	if _, err := Load(); err == nil || strings.Contains(err.Error(), "postgres://x") {
+		t.Fatalf("both set: %v", err)
+	}
+	t.Setenv("TEUBBY_DATABASE_URL_FILE", "")
+	t.Setenv("TEUBBY_DATABASE_URL", "mysql://secret@db/x")
+	if _, err := Load(); err == nil || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("other scheme: %v", err)
+	}
+	t.Setenv("TEUBBY_DATABASE_URL", "")
+
+	// From parts (Zalando-style secret: username and password keys).
+	pw := "p@ss:w/rd?#%& é+\\ "
+	t.Setenv("TEUBBY_DATABASE_HOST", "teubby-pg.db.svc")
+	t.Setenv("TEUBBY_DATABASE_NAME", "teubby app")
+	t.Setenv("TEUBBY_DATABASE_USER", "u@x:y")
+	t.Setenv("TEUBBY_DATABASE_PASSWORD_FILE", write("password", pw+"\n"))
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pc, err := pgconn.ParseConfig(c.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pc.Host != "teubby-pg.db.svc" || pc.Port != 5432 || pc.Database != "teubby app" || pc.User != "u@x:y" || pc.Password != pw || pc.TLSConfig == nil {
+		t.Fatalf("%+v", pc)
+	}
+	t.Setenv("TEUBBY_DATABASE_PORT", "6432")
+	t.Setenv("TEUBBY_DATABASE_SSLMODE", "disable")
+	c, _ = Load()
+	if pc, err := pgconn.ParseConfig(c.DatabaseURL); err != nil || pc.Port != 6432 || pc.TLSConfig != nil {
+		t.Fatalf("%+v %v", pc, err)
+	}
+	t.Setenv("TEUBBY_DATABASE_PORT", "x")
+	if _, err := Load(); err == nil {
+		t.Fatal("bad port accepted")
+	}
+	t.Setenv("TEUBBY_DATABASE_PORT", "")
+	t.Setenv("TEUBBY_DATABASE_NAME", "")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "TEUBBY_DATABASE_NAME") {
+		t.Fatalf("missing name: %v", err)
 	}
 }
 

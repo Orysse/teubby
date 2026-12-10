@@ -65,13 +65,8 @@ func (s *Store) CreateFolder(ctx context.Context, sub, name string, maxFolders i
 		if err := tx.checkName(ctx, sub, name, 0); err != nil {
 			return err
 		}
-		res, err := tx.q.ExecContext(ctx, `INSERT INTO folders (user_sub, name, position, created_at)
-			VALUES (?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM folders WHERE user_sub = ?), ?)`, sub, name, sub, now)
-		if err != nil {
-			return err
-		}
-		id, err = res.LastInsertId()
-		return err
+		return tx.q.QueryRowContext(ctx, `INSERT INTO folders (user_sub, name, position, created_at)
+			VALUES (?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM folders WHERE user_sub = ?), ?) RETURNING id`, sub, name, sub, now).Scan(&id)
 	})
 	return id, err
 }

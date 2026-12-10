@@ -12,6 +12,7 @@ import (
 
 	"teubby/internal/config"
 	"teubby/internal/store"
+	"teubby/internal/store/storetest"
 )
 
 type fakeClock struct {
@@ -101,7 +102,7 @@ func testConfig() config.Config {
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "t.db"))
+	st, err := store.Connect(context.Background(), storetest.PostgresURL(t), filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

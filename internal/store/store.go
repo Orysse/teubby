@@ -1,4 +1,5 @@
-// Package store is Teubby's SQLite persistence layer.
+// Package store is Teubby's persistence layer: SQLite (a file) or PostgreSQL.
+// Queries use ? placeholders, rebound to $n on Postgres.
 package store
 
 import (
@@ -6,11 +7,17 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
+	"strings"
+	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
 )
 
@@ -26,7 +33,52 @@ type querier interface {
 type Store struct {
 	db   *sql.DB
 	q    querier
-	path string
+	path string // the SQLite file; "" on Postgres
+	pg   bool
+	inTx bool
+}
+
+// conn applies rebind on Postgres.
+type conn struct {
+	q  querier
+	pg bool
+}
+
+func (c conn) bind(query string, args []any) string {
+	if c.pg && len(args) > 0 {
+		return rebind(query)
+	}
+	return query
+}
+
+func (c conn) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	return c.q.ExecContext(ctx, c.bind(query, args), args...)
+}
+
+func (c conn) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return c.q.QueryContext(ctx, c.bind(query, args), args...)
+}
+
+func (c conn) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	return c.q.QueryRowContext(ctx, c.bind(query, args), args...)
+}
+
+// rebind turns ? placeholders into $1, $2… outside single-quoted literals.
+func rebind(query string) string {
+	var b strings.Builder
+	n, quoted := 0, false
+	for i := 0; i < len(query); i++ {
+		switch c := query[i]; {
+		case c == '\'':
+			quoted = !quoted // '' inside a literal toggles twice
+		case c == '?' && !quoted:
+			n++
+			b.WriteString("$" + strconv.Itoa(n))
+			continue
+		}
+		b.WriteByte(query[i])
+	}
+	return b.String()
 }
 
 type User struct {
@@ -84,7 +136,15 @@ type RoomRow struct {
 	LastHelloAt     int64
 }
 
-// Open opens (creating if needed) and migrates the database.
+// Connect opens Postgres when databaseURL is set, the SQLite file at path otherwise.
+func Connect(ctx context.Context, databaseURL, path string) (*Store, error) {
+	if databaseURL != "" {
+		return OpenPostgres(ctx, databaseURL)
+	}
+	return Open(ctx, path)
+}
+
+// Open opens (creating if needed) and migrates the SQLite database at path.
 func Open(ctx context.Context, path string) (*Store, error) {
 	dsn := "file:" + (&url.URL{Path: path}).EscapedPath() +
 		"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_txlock=immediate"
@@ -92,8 +152,32 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: db, q: db, path: path}
-	if err := s.migrate(ctx); err != nil {
+	s := &Store{db: db, q: conn{q: db}, path: path}
+	if err := s.migrateSQLite(ctx); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// OpenPostgres connects to a postgres:// URL and migrates the schema.
+// Its errors name the database and host, never the URL.
+func OpenPostgres(ctx context.Context, databaseURL string) (*Store, error) {
+	db, err := sql.Open("pgx", databaseURL)
+	if err != nil {
+		return nil, errors.New("TEUBBY_DATABASE_URL: invalid connection string")
+	}
+	db.SetMaxOpenConns(10)
+	if err := db.PingContext(ctx); err != nil {
+		db.Close()
+		var ce *pgconn.ConnectError
+		if errors.As(err, &ce) { // its message also names the user: keep only the per-host part
+			return nil, fmt.Errorf("postgres database %q: %w", ce.Config.Database, errors.Unwrap(ce))
+		}
+		return nil, fmt.Errorf("postgres: %w", err)
+	}
+	s := &Store{db: db, q: conn{q: db, pg: true}, pg: true}
+	if err := s.migratePostgres(ctx); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -103,24 +187,50 @@ func Open(ctx context.Context, path string) (*Store, error) {
 func (s *Store) Close() error                   { return s.db.Close() }
 func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 
+// Postgres reports whether the store is on PostgreSQL (no file, no internal backups).
+func (s *Store) Postgres() bool { return s.pg }
+
 // WithTx runs fn in a transaction, rolled back if fn returns an error.
+// SQLite transactions are immediate (_txlock), so they serialize. Postgres
+// ones are SERIALIZABLE, for the same check-then-write guarantee, and fn is
+// rerun after a serialization failure or a deadlock: fn must only touch the
+// database and variables it sets on every run.
 func (s *Store) WithTx(ctx context.Context, fn func(tx *Store) error) error {
-	if _, ok := s.q.(*sql.Tx); ok {
+	if s.inTx {
 		return fn(s)
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	if !s.pg {
+		return s.runTx(ctx, nil, fn)
+	}
+	for i := 0; ; i++ {
+		err := s.runTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable}, fn)
+		var pe *pgconn.PgError
+		if i == 49 || !errors.As(err, &pe) || (pe.Code != "40001" && pe.Code != "40P01") {
+			return err
+		}
+		time.Sleep(time.Duration(1+rand.IntN(5*(i+1))) * time.Millisecond)
+	}
+}
+
+func (s *Store) runTx(ctx context.Context, opts *sql.TxOptions, fn func(tx *Store) error) error {
+	tx, err := s.db.BeginTx(ctx, opts)
 	if err != nil {
 		return err
 	}
-	if err := fn(&Store{db: s.db, q: tx, path: s.path}); err != nil {
+	if err := fn(&Store{db: s.db, q: conn{q: tx, pg: s.pg}, path: s.path, pg: s.pg, inTx: true}); err != nil {
 		tx.Rollback()
 		return err
 	}
 	return tx.Commit()
 }
 
-// Backup writes a consistent copy of the database to dst (VACUUM INTO).
+var ErrPostgresBackup = errors.New("backups are SQLite-only: on Postgres, backups are the database's job")
+
+// Backup writes a consistent copy of the SQLite database to dst (VACUUM INTO).
 func (s *Store) Backup(ctx context.Context, dst string) error {
+	if s.pg {
+		return ErrPostgresBackup
+	}
 	_, err := s.db.ExecContext(ctx, "VACUUM INTO ?", dst)
 	return err
 }
@@ -220,11 +330,10 @@ func (s *Store) PurgeExpiredSessions(ctx context.Context, now int64) error {
 // --- players ---
 
 func (s *Store) CreatePlayer(ctx context.Context, name string, roomID int64, tokenHash []byte, now int64) (int64, error) {
-	res, err := s.q.ExecContext(ctx, `INSERT INTO players (name, token_hash, created_at, room_id) VALUES (?, ?, ?, ?)`, name, tokenHash, now, roomID)
-	if err != nil {
-		return 0, err
-	}
-	return res.LastInsertId()
+	var id int64
+	err := s.q.QueryRowContext(ctx, `INSERT INTO players (name, token_hash, created_at, room_id) VALUES (?, ?, ?, ?) RETURNING id`,
+		name, tokenHash, now, roomID).Scan(&id)
+	return id, err
 }
 
 func (s *Store) PlayerByTokenHash(ctx context.Context, h []byte) (Player, error) {
@@ -312,24 +421,24 @@ func (s *Store) Track(ctx context.Context, key string) (Track, error) {
 // --- queues (per room) ---
 
 func (s *Store) AddQueueItem(ctx context.Context, roomID int64, sub, trackKey string, now int64) (int64, error) {
-	res, err := s.q.ExecContext(ctx, `INSERT INTO queue_items (room_id, user_sub, track_key, position, added_at)
-		VALUES (?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM queue_items WHERE room_id = ? AND user_sub = ?), ?)`,
-		roomID, sub, trackKey, roomID, sub, now)
-	if err != nil {
-		return 0, err
-	}
-	return res.LastInsertId()
+	return s.insertQueueItem(ctx, `MAX(position), 0) + 1`, roomID, sub, trackKey, now)
+}
+
+// insertQueueItem computes the position (pos: the COALESCE arguments) and
+// inserts in one transaction, so concurrent inserts cannot share a position.
+func (s *Store) insertQueueItem(ctx context.Context, pos string, roomID int64, sub, trackKey string, now int64) (int64, error) {
+	var id int64
+	err := s.WithTx(ctx, func(tx *Store) error {
+		return tx.q.QueryRowContext(ctx, `INSERT INTO queue_items (room_id, user_sub, track_key, position, added_at)
+			VALUES (?, ?, ?, (SELECT COALESCE(`+pos+` FROM queue_items WHERE room_id = ? AND user_sub = ?), ?) RETURNING id`,
+			roomID, sub, trackKey, roomID, sub, now).Scan(&id)
+	})
+	return id, err
 }
 
 // PushFrontQueueItem inserts an item at the head of sub's queue.
 func (s *Store) PushFrontQueueItem(ctx context.Context, roomID int64, sub, trackKey string, now int64) (int64, error) {
-	res, err := s.q.ExecContext(ctx, `INSERT INTO queue_items (room_id, user_sub, track_key, position, added_at)
-		VALUES (?, ?, ?, (SELECT COALESCE(MIN(position), 1) - 1 FROM queue_items WHERE room_id = ? AND user_sub = ?), ?)`,
-		roomID, sub, trackKey, roomID, sub, now)
-	if err != nil {
-		return 0, err
-	}
-	return res.LastInsertId()
+	return s.insertQueueItem(ctx, `MIN(position), 1) - 1`, roomID, sub, trackKey, now)
 }
 
 func (s *Store) RemoveQueueItem(ctx context.Context, roomID, id int64) error {
@@ -449,7 +558,7 @@ func (s *Store) PurgePlays(ctx context.Context, before int64) error {
 	return err
 }
 
-// DailyBackup writes dir/teubby-YYYYMMDD.db (failing if it exists) and keeps the 7 newest copies.
+// DailyBackup (SQLite only) writes dir/teubby-YYYYMMDD.db (failing if it exists) and keeps the 7 newest copies.
 func (s *Store) DailyBackup(ctx context.Context, dir, day string) (string, error) {
 	dst := filepath.Join(dir, "teubby-"+day+".db")
 	if _, err := os.Stat(dst); err == nil {

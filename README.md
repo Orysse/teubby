@@ -2,7 +2,7 @@
 
 Teubby plays YouTube, SoundCloud and Navidrome tracks on the screens and speakers of one or more rooms ("salles"). Everyone adds tracks from their phone or laptop by pasting a link or searching. In each room, each person has their own queue, and the server takes one track from each queue in turn.
 
-The **server** (Go, one binary, SQLite) is the only source of truth for rooms, memberships, queues, rotation, votes and rights. It handles OIDC login, local accounts created from invite links, sessions, CSRF and player tokens. The pages (`/`, `/player`, `/player/login`, `/static/`) are static files served by nginx from a second image; both images sit behind the same host and are path-routed.
+The **server** (Go, one binary, SQLite or PostgreSQL) is the only source of truth for rooms, memberships, queues, rotation, votes and rights. It handles OIDC login, local accounts created from invite links, sessions, CSRF and player tokens. The pages (`/`, `/player`, `/player/login`, `/static/`) are static files served by nginx from a second image; both images sit behind the same host and are path-routed.
 
 ## Layout
 
@@ -42,15 +42,18 @@ There is one version for the back, the front and the chart: the `VERSION` file a
 ## Kubernetes
 
 - **Routing** (Ingress or HTTPRoute, same host as the front): `/ws/`, `/auth/`, `/api/` and `/healthz` go to this service (the kiosk login form posts to `/auth/player/login`); everything else goes to the front. Until 1.0 the back also accepts the old `POST /player/login`; an HTTPRoute can keep routing it there. The backend must accept WebSocket upgrades.
-- **Data**: mount a volume on `/data` (the image sets `TEUBBY_DB_PATH=/data/teubby.db`), writable by uid/gid 65534 (`fsGroup: 65534`). Run **one replica** (SQLite, and the rooms' state lives in the process); use `strategy: Recreate`.
-- **Backups**: `serve` writes `<db dir>/backups/teubby-YYYYMMDD.db` once a day (checked at startup and every hour) and keeps the 7 newest. Copy that directory off the volume if you want off-site copies.
+- **Data**, SQLite (default): mount a volume on `/data` (the image sets `TEUBBY_DB_PATH=/data/teubby.db`), writable by uid/gid 65534 (`fsGroup: 65534`).
+- **Data**, PostgreSQL: set `TEUBBY_DATABASE_URL_FILE` (or `TEUBBY_DATABASE_URL`, or the `TEUBBY_DATABASE_HOST`… parts, see [Environment variables](#environment-variables)); no volume is needed. The schema is created and migrated at startup (`schema_migrations`, under an advisory lock).
+- Run **one replica** with either engine (the rooms' state lives in the process); use `strategy: Recreate`.
+- **Backups**: with SQLite, `serve` writes `<db dir>/backups/teubby-YYYYMMDD.db` once a day (checked at startup and every hour) and keeps the 7 newest; copy that directory off the volume if you want off-site copies. With PostgreSQL, backups are the database's job (e.g. CloudNativePG backups): `serve` logs it once and `teubby backup` refuses.
+- **SQLite to PostgreSQL**: `teubby import-sqlite <teubby.db>` copies a SQLite database into the configured, freshly migrated and still empty PostgreSQL in one transaction and prints the row count of every table. The chart README has the [switchover procedure](charts/teubby/README.md#switching-from-sqlite-to-postgresql).
 - **Secret**: mount the OIDC client secret as a file and point `TEUBBY_OIDC_CLIENT_SECRET_FILE` at it. The Pocket-ID client's callback URL is `https://<host>/auth/callback`.
 - **Proxies**: set `TEUBBY_TRUSTED_PROXIES` to the CIDR the gateway's Envoy connects from (the pod CIDR with Cilium), otherwise `X-Forwarded-For` is ignored and the login rate limits (player and local accounts) key on the proxy's IP.
 - **Probes**: `GET /healthz` (503 when the database is unreachable). It names no room: `paused`, `player_stalled` and `consecutive_failures` report the worst room, `player_online` is true only when every room has its player connected. The root filesystem can be read-only: the image only writes to `/tmp` (yt-dlp cache) and `/data`.
 
 ## Players and rooms (CLI via kubectl exec)
 
-The CLI only needs `TEUBBY_DB_PATH`, which the container already has:
+The CLI only needs the database variables (`TEUBBY_DB_PATH` or the `TEUBBY_DATABASE_*` ones), which the container already has:
 
 ```sh
 kubectl exec -n teubby deploy/teubby-back -- teubby room list                          # id, slug, name
@@ -171,7 +174,10 @@ The room PC stays on NixOS:
 | `TEUBBY_ADMINS` | empty | `sub:<v>,email:<v>` (email only if verified) |
 | `TEUBBY_ADMIN_GROUP` | empty | OIDC group whose members are admins (added to `auth.oidc.admin_groups`; claim set by `auth.oidc.groups_claim`, default `groups`). Read at login: removal from the group takes effect at the next login. |
 | `TEUBBY_CONFIG_FILE` | empty | JSON policy file, see [Policy file](#policy-file-teubby_config_file) |
-| `TEUBBY_DB_PATH` | required (image: `/data/teubby.db`) | SQLite file; backups go next to it in `backups/` |
+| `TEUBBY_DB_PATH` | required with SQLite (image: `/data/teubby.db`) | SQLite file; backups go next to it in `backups/`. Ignored with PostgreSQL |
+| `TEUBBY_DATABASE_URL` | empty | `postgres://` or `postgresql://` URL: PostgreSQL instead of SQLite. Never logged |
+| `TEUBBY_DATABASE_URL_FILE` | empty | file containing that URL (trimmed), e.g. CloudNativePG's `<cluster>-app` Secret, key `uri`. Exclusive with `TEUBBY_DATABASE_URL` |
+| `TEUBBY_DATABASE_HOST` | empty | without a URL: PostgreSQL at this host, the URL built (user and password escaped) from `TEUBBY_DATABASE_PORT` (`5432`), `TEUBBY_DATABASE_NAME`, `TEUBBY_DATABASE_USER`, `TEUBBY_DATABASE_SSLMODE` (`require`) and `TEUBBY_DATABASE_PASSWORD_FILE` (trailing newline stripped); all required but port and sslmode |
 | `TEUBBY_YTDLP_PATH` | required (image: `/bin/yt-dlp`) | yt-dlp binary |
 | `TEUBBY_PRESENCE_GRACE` | `150s` | time before an absent person's queue is deleted |
 | `TEUBBY_START_TIMEOUT` | `45s` | `play` without `started`: the track goes back to the head of its owner's queue |
@@ -244,10 +250,13 @@ nix develop                 # go, gopls, yt-dlp, deno
 go test -race ./...         # needs gcc for -race
 go test -fuzz=^FuzzParse$ -fuzztime=60s ./internal/track
 go test -fuzz=FuzzParsePlaylist -fuzztime=60s ./internal/track
-nix flake check             # builds the package, which runs the tests
+nix flake check             # the tests on SQLite (checks.teubby) and on an ephemeral PostgreSQL (checks.teubby-postgres)
+TEUBBY_TEST_DATABASE_URL='postgres:///teubby?host=/tmp/pg&user=teubby' go test ./...   # the same against your own server
 nix build .#image .#front-image
 ```
 
 After a Go dependency change, update `vendorHash` in `nix/package.nix` (build once and copy the `got:` hash).
 
-Every schema migration first writes `<db>.bak-<version>` and refuses to run if that file already exists. To roll back, deploy the previous image tag and restore that copy by hand.
+Every SQLite schema migration first writes `<db>.bak-<version>` and refuses to run if that file already exists. To roll back, deploy the previous image tag and restore that copy by hand.
+
+Two engines, one set of queries: the store writes `?` placeholders (rebound to `$n` on PostgreSQL) and SQL both accept (`ON CONFLICT`, `RETURNING id`, no SQLite-only function). Every schema change needs **one file per engine**: `internal/store/migrations/sqlite/NNN_*.sql` (versioned by `PRAGMA user_version`) and `internal/store/migrations/postgres/NNN_*.sql` (versioned by `schema_migrations`; its `001` is the SQLite schema after `007`, so the numbers differ). With `TEUBBY_TEST_DATABASE_URL` set, every test opens PostgreSQL in a fresh schema instead of a SQLite file.

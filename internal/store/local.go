@@ -182,12 +182,10 @@ func (s *Store) DeleteLocalUser(ctx context.Context, sub string) error {
 // CreateInvite stores an account invite; roomID 0 means no room, otherwise
 // registering through it also joins that room.
 func (s *Store) CreateInvite(ctx context.Context, tokenHash []byte, createdBy string, now, expiresAt int64, maxUses *int, note string, roomID int64) (int64, error) {
-	res, err := s.q.ExecContext(ctx, `INSERT INTO invites (token_hash, created_by, created_at, expires_at, max_uses, note, room_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		tokenHash, createdBy, now, expiresAt, maxUses, sql.NullString{String: note, Valid: note != ""}, sql.NullInt64{Int64: roomID, Valid: roomID != 0})
-	if err != nil {
-		return 0, err
-	}
-	return res.LastInsertId()
+	var id int64
+	err := s.q.QueryRowContext(ctx, `INSERT INTO invites (token_hash, created_by, created_at, expires_at, max_uses, note, room_id) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+		tokenHash, createdBy, now, expiresAt, maxUses, sql.NullString{String: note, Valid: note != ""}, sql.NullInt64{Int64: roomID, Valid: roomID != 0}).Scan(&id)
+	return id, err
 }
 
 func (s *Store) RevokeInvite(ctx context.Context, id, now int64) error {

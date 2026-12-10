@@ -9,9 +9,9 @@ buildGoModule {
     fileset = lib.fileset.unions [ ../go.mod ../go.sum ../cmd ../internal ];
   };
 
-  vendorHash = "sha256-lIyBVrdHwlQ/S7hqLHZmD6uVBnEgH0/m65VEi0mrhTc=";
+  vendorHash = "sha256-Xn/kFDC9LrTbnVrM1NGfkPCpK9UD6rh6q5Qdn9RowXQ=";
 
-  # Pure Go (modernc.org/sqlite): a static binary. checkPhase runs `go test`
+  # Pure Go (modernc.org/sqlite, pgx): a static binary. checkPhase runs `go test`
   # on every package; the fake yt-dlp in internal/track/testdata uses #!/bin/sh.
   env.CGO_ENABLED = 0;
   ldflags = [ "-s" "-w" "-X teubby/internal/track.Version=${version}" ];

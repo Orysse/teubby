@@ -20,6 +20,7 @@ import (
 	"teubby/internal/auth"
 	"teubby/internal/config"
 	"teubby/internal/store"
+	"teubby/internal/store/storetest"
 	"teubby/internal/track"
 	"teubby/internal/track/ndtest"
 )
@@ -59,7 +60,7 @@ type env struct {
 func newEnv(t *testing.T) *env { return newEnvCfg(t, nil) }
 
 func newEnvCfg(t *testing.T, tweak func(*config.Config)) *env {
-	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "t.db"))
+	st, err := store.Connect(context.Background(), storetest.PostgresURL(t), filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

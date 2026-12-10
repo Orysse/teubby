@@ -18,7 +18,7 @@ func TestMigrate7KeepsData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ms, _ := migrations()
+	ms, _ := migrations("sqlite")
 	for _, m := range append(ms[:6:6], `PRAGMA user_version = 6;
 		INSERT INTO users VALUES ('a', 'A', NULL, 0, 10, 10, 0), ('b', 'B', NULL, 0, 20, 20, 0);
 		INSERT INTO tracks (key, source, source_id, canonical_url, title, duration_s, fetched_at) VALUES ('yt:1', 'yt', '1', 'u', 'T', 60, 1), ('yt:2', 'yt', '2', 'u', 'T2', 60, 1);

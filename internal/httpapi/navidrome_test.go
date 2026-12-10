@@ -12,6 +12,7 @@ import (
 	"teubby/internal/config"
 	"teubby/internal/room"
 	"teubby/internal/store"
+	"teubby/internal/store/storetest"
 	"teubby/internal/track"
 	"teubby/internal/track/ndtest"
 	"teubby/internal/ws"
@@ -27,7 +28,7 @@ type ndEnv struct {
 
 func newNDEnv(t *testing.T, enabled bool) ndEnv {
 	ctx := context.Background()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
+	st, err := store.Connect(ctx, storetest.PostgresURL(t), filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

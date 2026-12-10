@@ -23,7 +23,7 @@ import (
 	"teubby/internal/ws"
 )
 
-const usage = `usage: teubby [serve | migrate | backup <dir> | player create <name> [--room <slug>] | player revoke <id> | player list | room list | room set-slug <slug> <new-slug>]`
+const usage = `usage: teubby [serve | migrate | backup <dir> | import-sqlite <teubby.db> | player create <name> [--room <slug>] | player revoke <id> | player list | room list | room set-slug <slug> <new-slug>]`
 
 func main() {
 	if err := run(context.Background(), os.Args[1:]); err != nil {
@@ -44,6 +44,9 @@ func run(ctx context.Context, args []string) error {
 		return withStore(ctx, func(config.Config, *store.Store) error { return nil })
 	case cmd == "backup" && len(args) == 1:
 		return withStore(ctx, func(cfg config.Config, st *store.Store) error {
+			if st.Postgres() {
+				return errors.New("teubby backup is SQLite-only; on Postgres, backups are the database's job (e.g. CloudNativePG backups)")
+			}
 			now := time.Now()
 			dst, err := st.DailyBackup(ctx, args[0], now.Format("20060102"))
 			if err != nil {
@@ -51,6 +54,18 @@ func run(ctx context.Context, args []string) error {
 			}
 			fmt.Println(dst)
 			return st.PurgePlays(ctx, now.Add(-cfg.PlaysRetention).Unix())
+		})
+	case cmd == "import-sqlite" && len(args) == 1:
+		return withStore(ctx, func(_ config.Config, st *store.Store) error {
+			counts, err := store.ImportSQLite(ctx, st, args[0])
+			if err != nil {
+				return err
+			}
+			for _, c := range counts {
+				fmt.Printf("%s\t%d\n", c.Table, c.Rows)
+			}
+			fmt.Println("import done, row counts match; restart serve so it picks the data up")
+			return nil
 		})
 	case cmd == "player" && len(args) > 0:
 		return playerCmd(ctx, args)
@@ -82,7 +97,7 @@ func withStore(ctx context.Context, fn func(config.Config, *store.Store) error) 
 	if err != nil {
 		return err
 	}
-	st, err := store.Open(ctx, cfg.DBPath)
+	st, err := store.Connect(ctx, cfg.DatabaseURL, cfg.DBPath)
 	if err != nil {
 		return err
 	}
@@ -144,11 +159,16 @@ func serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	st, err := store.Open(ctx, cfg.DBPath)
+	st, err := store.Connect(ctx, cfg.DatabaseURL, cfg.DBPath)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
+	backupDir := filepath.Join(filepath.Dir(cfg.DBPath), "backups")
+	if st.Postgres() {
+		backupDir = ""
+		slog.Info("database: postgres; internal backups disabled (backups are the database's job)")
+	}
 
 	sess := &auth.Sessions{Store: st, Cfg: cfg, Now: time.Now}
 	oidc, err := auth.NewOIDC(ctx, sess)
@@ -192,7 +212,7 @@ func serve(ctx context.Context) error {
 		return err
 	}
 	go hub.Run(bg)
-	go maintain(bg, st, cfg.PlaysRetention, filepath.Join(filepath.Dir(cfg.DBPath), "backups"))
+	go maintain(bg, st, cfg.PlaysRetention, backupDir)
 
 	sig, stopSig := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
 	defer stopSig()
@@ -219,7 +239,7 @@ func serve(ctx context.Context) error {
 }
 
 // maintain purges expired sessions and old plays, and writes today's backup
-// into backupDir if it is missing: at startup, then every hour.
+// into backupDir (if set) when it is missing: at startup, then every hour.
 func maintain(ctx context.Context, st *store.Store, retention time.Duration, backupDir string) {
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
@@ -232,7 +252,7 @@ func maintain(ctx context.Context, st *store.Store, retention time.Duration, bac
 			slog.Warn("purge plays", "err", err)
 		}
 		day := now.Format("20060102")
-		if _, err := os.Stat(filepath.Join(backupDir, "teubby-"+day+".db")); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Stat(filepath.Join(backupDir, "teubby-"+day+".db")); backupDir != "" && errors.Is(err, os.ErrNotExist) {
 			if err := os.MkdirAll(backupDir, 0o700); err != nil {
 				slog.Error("backup dir", "err", err)
 			} else if dst, err := st.DailyBackup(ctx, backupDir, day); err != nil {
