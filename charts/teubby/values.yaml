@@ -29,6 +29,9 @@ oidc:
 spotify:
   enabled: false
   existingSecret: ""        # required when enabled
+  # optional: a missing Secret (or token key) does not block the pod; Spotify is then just disabled
+  # (logged at startup). Set false to fail fast instead.
+  optional: true
   clientIdKey: client_id
   clientSecretKey: client_secret
 

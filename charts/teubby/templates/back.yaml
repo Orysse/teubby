@@ -98,7 +98,7 @@ spec:
             {{- if .Values.spotify.enabled }}
             - name: TEUBBY_SPOTIFY_CLIENT_ID
               valueFrom:
-                secretKeyRef: { name: {{ .Values.spotify.existingSecret | quote }}, key: {{ .Values.spotify.clientIdKey | quote }} }
+                secretKeyRef: { name: {{ .Values.spotify.existingSecret | quote }}, key: {{ .Values.spotify.clientIdKey | quote }}, optional: {{ .Values.spotify.optional }} }
             - { name: TEUBBY_SPOTIFY_CLIENT_SECRET_FILE, value: /run/secrets/spotify/client_secret }
             - { name: TEUBBY_TOKEN_KEY_FILE, value: /run/secrets/token-key/key }
             {{- end }}
@@ -158,12 +158,14 @@ spec:
         - name: spotify
           secret:
             secretName: {{ .Values.spotify.existingSecret | quote }}
+            optional: {{ .Values.spotify.optional }}
             defaultMode: 0440
             items:
               - { key: {{ .Values.spotify.clientSecretKey | quote }}, path: client_secret }
         - name: token-key
           secret:
             secretName: {{ .Values.tokenKey.existingSecret | quote }}
+            optional: {{ .Values.spotify.optional }}
             defaultMode: 0440
             items:
               - { key: {{ .Values.tokenKey.key | quote }}, path: key }
