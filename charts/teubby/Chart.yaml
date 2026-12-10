@@ -4,7 +4,6 @@ description: Teubby, a shared music room (Go back end with SQLite, static nginx 
 type: application
 version: 0.9.0
 appVersion: "0.9.0"
-home: https://github.com/Orysse/teubby-back
+home: https://github.com/Orysse/teubby
 sources:
-  - https://github.com/Orysse/teubby-back
-  - https://github.com/Orysse/teubby-front
+  - https://github.com/Orysse/teubby

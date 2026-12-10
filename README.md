@@ -1,8 +1,19 @@
-# teubby-back
+# teubby
 
 Teubby plays YouTube, SoundCloud and Navidrome tracks on the screens and speakers of one or more rooms ("salles"). Everyone adds tracks from their phone or laptop by pasting a link or searching. In each room, each person has their own queue, and the server takes one track from each queue in turn.
 
-This repo is the **server** (Go, one binary, SQLite): the only source of truth for rooms, memberships, queues, rotation, votes and rights. It handles OIDC login, local accounts created from invite links, sessions, CSRF and player tokens. The pages (`/`, `/player`, `/player/login`, `/static/`) live in [teubby-front](https://github.com/Orysse/teubby-front); both images sit behind the same host and are path-routed.
+The **server** (Go, one binary, SQLite) is the only source of truth for rooms, memberships, queues, rotation, votes and rights. It handles OIDC login, local accounts created from invite links, sessions, CSRF and player tokens. The pages (`/`, `/player`, `/player/login`, `/static/`) are static files served by nginx from a second image; both images sit behind the same host and are path-routed.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `/` (`cmd/`, `internal/`, `go.mod`) | the Go back end, image `ghcr.io/orysse/teubby-back` |
+| [`front/`](front/README.md) | the pages (HTML, CSS, ES modules) and their `nginx.conf`, image `ghcr.io/orysse/teubby-front`; design notes in `front/BRIEF.md` and `front/DESIGN.md` |
+| [`charts/teubby`](charts/teubby/README.md) | the Helm chart (both images, Ingress or HTTPRoute) |
+| `nix/kiosk.nix` | the NixOS module for a room's kiosk PC (`nixosModules.teubby-kiosk`) |
+| `docs/` | the HTTP and WebSocket contract ([docs/protocol.md](docs/protocol.md)), designs, reviews |
+| `flake.nix`, `VERSION` | one flake builds and checks everything; one version for both images and the chart |
 
 - **Rooms**: each room has its own kiosk player, queues, rotation, votes, pause and breaker, and its own members (`member` or `manager`). Global admins see and manage every room; people join a room through a room invite link (`/join-room#code=…`). See [Rooms](docs/protocol.md#rooms).
 - **Player**: `/player`, full screen in Chromium (kiosk) on a room's PC; one per room. It is the only sound output and plays through the official iframes (an `<audio>` element for Navidrome).
@@ -11,13 +22,26 @@ This repo is the **server** (Go, one binary, SQLite): the only source of truth f
 - `yt-dlp` is only used to search, to list YouTube playlists on import, and to read metadata when a track is added. If it breaks, adding stops but playback continues.
 - Navidrome (optional) is reached through its Subsonic API with a service account; the server proxies its audio (`/api/nd/stream/`, player only) and covers (`/api/nd/cover/`).
 
-## Image
+## Images
 
-`nix build .#image` gives `ghcr.io/orysse/teubby-back:<VERSION>` (a docker archive in `result`). It contains the static `teubby` binary, yt-dlp, deno, CA certificates and tzdata, runs `teubby serve` as `65534:65534` and listens on `8080`. A tag `vX.Y.Z` pushed to GitHub publishes `X.Y.Z` and `X.Y` (see `.github/workflows/build.yml`). The version lives in `VERSION`.
+Both are docker archives in `result`; load them with `docker load < result`.
+
+- `nix build .#image` gives `ghcr.io/orysse/teubby-back:<VERSION>`. It contains the static `teubby` binary, yt-dlp, deno, CA certificates and tzdata, runs `teubby serve` as `65534:65534` and listens on `8080`.
+- `nix build .#front-image` gives `ghcr.io/orysse/teubby-front:<VERSION>`: nginx serving `front/` as `65534:65534` on `8080`, writing only to `/tmp`. Its `/version.txt` holds `VERSION`; kiosks and clients poll it to reload after a deploy. `nix run .#front-preview` serves it on http://localhost:8080 (pages only, no back).
+- `nix flake check` runs the Go tests, `nginx -t` on the front config and `node --check` on every front script.
+
+## Releases
+
+There is one version for the back, the front and the chart: the `VERSION` file at the root (and `version`/`appVersion` in `charts/teubby/Chart.yaml`, kept equal). To release:
+
+1. Set `VERSION` and the chart's `version`/`appVersion` to `X.Y.Z`, commit.
+2. Tag `vX.Y.Z` and push the tag.
+
+`.github/workflows/build.yml` then pushes `ghcr.io/orysse/teubby-back` and `ghcr.io/orysse/teubby-front` as `X.Y.Z` and `X.Y`, and the chart to `oci://ghcr.io/orysse/charts/teubby:X.Y.Z`. Every push and PR runs the flake check, builds both images and lints the chart.
 
 ## Kubernetes
 
-- **Routing** (HTTPRoute, same host as the front): `/ws/`, `/auth/`, `/api/`, `/healthz` and `POST /player/login` go to this service; everything else goes to teubby-front. The backend must accept WebSocket upgrades.
+- **Routing** (HTTPRoute, same host as the front): `/ws/`, `/auth/`, `/api/`, `/healthz` and `POST /player/login` go to this service; everything else goes to the front. The backend must accept WebSocket upgrades.
 - **Data**: mount a volume on `/data` (the image sets `TEUBBY_DB_PATH=/data/teubby.db`), writable by uid/gid 65534 (`fsGroup: 65534`). Run **one replica** (SQLite, and the rooms' state lives in the process); use `strategy: Recreate`.
 - **Backups**: `serve` writes `<db dir>/backups/teubby-YYYYMMDD.db` once a day (checked at startup and every hour) and keeps the 7 newest. Copy that directory off the volume if you want off-site copies.
 - **Secret**: mount the OIDC client secret as a file and point `TEUBBY_OIDC_CLIENT_SECRET_FILE` at it. The Pocket-ID client's callback URL is `https://<host>/auth/callback`.
@@ -50,7 +74,7 @@ For people without an account on the OIDC provider. An admin creates an invite f
 - **Never admin**: a `local:` account is never admin, whatever `TEUBBY_ADMINS` says.
 - **Passwords**: argon2id (m=64 MiB, t=3, p=1), at most 2 hashes at once; when both slots stay busy for more than 2 s the answer is 503 `busy`. Passwords are 10 to 128 characters, not the username, not a common password; there are no composition rules.
 - **Brute force**: per IP, 10 logins per minute and 5 registrations per hour (each IPv6 /48 or IPv4 /24 gets 5 times that), and 60 failed logins per minute across all IPs. Per username and source IP, 5 wrong passwords lock that source out for 15 min, doubling up to 24 h; the owner logging in from elsewhere is not affected. Display names must be unique (ignoring case). The answer never says whether the account is locked, unknown or the password is wrong; the logs do.
-- **Routing**: `/auth/local/*` is under `/auth/`, so it already goes to this service. The `/join` page belongs to teubby-front.
+- **Routing**: `/auth/local/*` is under `/auth/`, so it already goes to this service. The `/join` page belongs to the front (`front/`).
 - **Migration**: 006 adds the `invites` and `local_accounts` tables (`<db>.bak-5` is written first).
 
 Endpoints, flows, limits and threat notes are in [docs/protocol.md](docs/protocol.md#local-accounts).
@@ -221,7 +245,7 @@ go test -race ./...         # needs gcc for -race
 go test -fuzz=^FuzzParse$ -fuzztime=60s ./internal/track
 go test -fuzz=FuzzParsePlaylist -fuzztime=60s ./internal/track
 nix flake check             # builds the package, which runs the tests
-nix build .#image
+nix build .#image .#front-image
 ```
 
 After a Go dependency change, update `vendorHash` in `nix/package.nix` (build once and copy the `got:` hash).

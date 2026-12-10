@@ -54,7 +54,7 @@ func get(h http.Handler, path string, cookies ...*http.Cookie) *httptest.Respons
 
 func TestRoutes(t *testing.T) {
 	h, _ := newHandler(t)
-	// The pages and static files belong to teubby-front now.
+	// The pages and static files belong to the front image (front/).
 	for _, path := range []string{"/nope", "/", "/player", "/player/login", "/static/teubby.css"} {
 		if w := get(h, path); w.Code != 404 && w.Code != 405 {
 			t.Errorf("GET %s: %d, want 404/405", path, w.Code)

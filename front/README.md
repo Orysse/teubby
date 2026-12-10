@@ -1,36 +1,16 @@
-# teubby-front
+# front
 
-The pages of Teubby: the room page (`/r/<slug>`, `/` picks a room), the room manage page, the admin page (`/admin`), the room player (`/player`) and the player login (`/player/login`), as plain HTML, CSS and ES modules, served by nginx. The server lives in [teubby-back](https://github.com/Orysse/teubby-back); its HTTP and WebSocket contract is in teubby-back's `docs/protocol.md`. Design notes: [BRIEF.md](BRIEF.md), [DESIGN.md](DESIGN.md).
+The pages of Teubby: the room page (`/r/<slug>`, `/` picks a room), the room manage page, the admin page (`/admin`), the room player (`/player`) and the player login (`/player/login`), as plain HTML, CSS and ES modules, served by nginx. The server is the Go back end at the [repo root](../README.md); its HTTP and WebSocket contract is in [docs/protocol.md](../docs/protocol.md). Design notes: [BRIEF.md](BRIEF.md), [DESIGN.md](DESIGN.md).
 
 ## Routing
 
-Both images share one host. The HTTPRoute sends `/ws/`, `/auth/`, `/api/`, `/healthz` and `POST /player/login` to teubby-back (`/login`, `/join`, `/join-room`, `/admin` and `/r/…` are not under `/auth/` or `/api/`, so they stay here), everything else here. This nginx serves:
+Both images share one host. The HTTPRoute sends `/ws/`, `/auth/`, `/api/`, `/healthz` and `POST /player/login` to the back (`/login`, `/join`, `/join-room`, `/admin` and `/r/…` are not under `/auth/` or `/api/`, so they stay here), everything else here. This nginx serves:
 
 | Path | File |
 |---|---|
 | `GET /` | `index.html`; no room in the path, so `static/home.js` decides where to go (see below) |
-| `GET /r/<slug>` | `index.html`, the room page (nginx regex `^/r/[^/]+/?# teubby-front
-
-The pages of Teubby: the room page (`/r/<slug>`, `/` picks a room), the room manage page, the admin page (`/admin`), the room player (`/player`) and the player login (`/player/login`), as plain HTML, CSS and ES modules, served by nginx. The server lives in [teubby-back](https://github.com/Orysse/teubby-back); its HTTP and WebSocket contract is in teubby-back's `docs/protocol.md`. Design notes: [BRIEF.md](BRIEF.md), [DESIGN.md](DESIGN.md).
-
-## Routing
-
-Both images share one host. The HTTPRoute sends `/ws/`, `/auth/`, `/api/`, `/healthz` and `POST /player/login` to teubby-back (`/login`, `/join`, `/join-room`, `/admin` and `/r/…` are not under `/auth/` or `/api/`, so they stay here), everything else here. This nginx serves:
-
-| Path | File |
-|---|---|
-; the script reads the slug from the path) |
-| `GET /r/<slug>/manage` | `manage.html` (pause, queues, room invitations, members; room managers and admins; regex `^/r/[^/]+/manage# teubby-front
-
-The pages of Teubby: the room page (`/r/<slug>`, `/` picks a room), the room manage page, the admin page (`/admin`), the room player (`/player`) and the player login (`/player/login`), as plain HTML, CSS and ES modules, served by nginx. The server lives in [teubby-back](https://github.com/Orysse/teubby-back); its HTTP and WebSocket contract is in teubby-back's `docs/protocol.md`. Design notes: [BRIEF.md](BRIEF.md), [DESIGN.md](DESIGN.md).
-
-## Routing
-
-Both images share one host. The HTTPRoute sends `/ws/`, `/auth/`, `/api/`, `/healthz` and `POST /player/login` to teubby-back (`/login`, `/join`, `/join-room`, `/admin` and `/r/…` are not under `/auth/` or `/api/`, so they stay here), everything else here. This nginx serves:
-
-| Path | File |
-|---|---|
-) |
+| `GET /r/<slug>` | `index.html`, the room page (nginx regex `^/r/[^/]+/?$`; the script reads the slug from the path) |
+| `GET /r/<slug>/manage` | `manage.html` (pause, queues, room invitations, members; room managers and admins; regex `^/r/[^/]+/manage$`) |
 | `GET /join-room` | `join_room.html` (join a room from an invite link, `#code=…`) |
 | `GET /admin` | `admin.html` (rooms, invitations and local accounts; global admins only, on the lobby socket) |
 | `GET /login` | `login.html` (Pocket-ID button + local sign-in form) |
@@ -60,11 +40,12 @@ No inline script or style: the CSP in `nginx.conf` forbids them. It also allows 
 
 ## Image
 
-`nix build .#image` gives `ghcr.io/orysse/teubby-front:<VERSION>`: nginx as `65534:65534` on port `8080`, read-only root filesystem friendly (writes only to `/tmp`, so mount an `emptyDir` there). A tag `vX.Y.Z` publishes `X.Y.Z` and `X.Y` (see `.github/workflows/build.yml`). The version lives in `VERSION`.
+The image (`ghcr.io/orysse/teubby-front`), its checks and its release are built from the repo root, with one `VERSION` for the back, the front and the chart. See [Images](../README.md#images) and [Releases](../README.md#releases) in the root README:
 
 ```sh
-nix flake check        # nginx -t on the config, node --check on the JS
-nix run .#preview      # the image's nginx on http://localhost:8080 (pages only, no back)
+nix build .#front-image     # from the repo root
+nix flake check             # includes nginx -t on this config and node --check on the JS
+nix run .#front-preview     # the image's nginx on http://localhost:8080 (pages only, no back)
 ```
 
-Static files are not fingerprinted, so JS and CSS are served with `Cache-Control: no-cache` (ETag revalidation); fonts are cached 30 days; pages are never cached stale.
+The image runs nginx as `65534:65534` on port `8080` and writes only to `/tmp` (mount an `emptyDir` there with a read-only root filesystem). Static files are not fingerprinted, so JS and CSS are served with `Cache-Control: no-cache` (ETag revalidation); fonts are cached 30 days; pages are never cached stale.

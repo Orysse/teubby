@@ -415,7 +415,7 @@ func NewMusicBrainz(base string) *MusicBrainz {
 
 // UserAgent is generic on purpose: no personal contact data.
 func mbUserAgent() string {
-	return "teubby/" + Version + " ( https://github.com/Orysse/teubby-back )"
+	return "teubby/" + Version + " ( https://github.com/Orysse/teubby )"
 }
 
 var mbUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)

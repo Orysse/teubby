@@ -251,7 +251,7 @@ const (
 func fakeMB(t *testing.T, hits *atomic.Int32) *httptest.Server {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
-		if r.Header.Get("User-Agent") != "teubby/"+Version+" ( https://github.com/Orysse/teubby-back )" || r.URL.Query().Get("fmt") != "json" {
+		if r.Header.Get("User-Agent") != "teubby/"+Version+" ( https://github.com/Orysse/teubby )" || r.URL.Query().Get("fmt") != "json" {
 			w.WriteHeader(403)
 			return
 		}
@@ -286,7 +286,7 @@ func fakeMB(t *testing.T, hits *atomic.Int32) *httptest.Server {
 }
 
 func TestMusicBrainz(t *testing.T) {
-	if ua := mbUserAgent(); ua != "teubby/"+Version+" ( https://github.com/Orysse/teubby-back )" || strings.Contains(ua, "@") {
+	if ua := mbUserAgent(); ua != "teubby/"+Version+" ( https://github.com/Orysse/teubby )" || strings.Contains(ua, "@") {
 		t.Fatalf("user agent %q", ua)
 	}
 	var hits atomic.Int32

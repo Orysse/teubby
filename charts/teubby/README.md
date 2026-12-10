@@ -1,6 +1,6 @@
 # teubby Helm chart
 
-Self-host [Teubby](https://github.com/Orysse/teubby-back) from one `values.yaml`: the back end (Go, SQLite, one replica) and the front end (static nginx) behind one public host.
+Self-host [Teubby](https://github.com/Orysse/teubby) from one `values.yaml`: the back end (Go, SQLite, one replica) and the front end (static nginx) behind one public host.
 
 ## Prerequisites
 
@@ -110,7 +110,7 @@ Then open `https://<host>/player/login` on the kiosk and paste the token.
 | `back.resources` | 192Mi request, 1Gi limit | yt-dlp and deno need the memory |
 | `back.tmpSizeLimit` | `128Mi` | `/tmp` emptyDir |
 | `front.replicas` | `1` | front replicas (the back is always 1) |
-| `front.image.repository` / `tag` | `ghcr.io/orysse/teubby-front` / `0.8.0` | front image |
+| `front.image.repository` / `tag` | `ghcr.io/orysse/teubby-front` / appVersion | front image |
 | `front.resources`, `front.tmpSizeLimit` | 16Mi request, 64Mi limit; `16Mi` | |
 | `back.* / front.*` | | `podAnnotations`, `podLabels`, `nodeSelector`, `tolerations`, `affinity`, `service.port`, `service.annotations` |
 | `podSecurityContext`, `containerSecurityContext` | uid 65534, read-only root, no capabilities | both pods |
@@ -127,4 +127,4 @@ Then open `https://<host>/player/login` on the kiosk and paste the token.
 
 ## Releases
 
-A tag `vX.Y.Z` on teubby-back sets the chart `version` and `appVersion` to `X.Y.Z` and pushes the chart to `oci://ghcr.io/orysse/charts`. The front image tag is independent (`front.image.tag`).
+Teubby has one version (the repo's `VERSION`). A tag `vX.Y.Z` on the repo publishes both images as `X.Y.Z` and sets the chart `version` and `appVersion` to `X.Y.Z` before pushing it to `oci://ghcr.io/orysse/charts`, so both image tags default to `appVersion`. Set `back.image.tag` or `front.image.tag` only to pin one.

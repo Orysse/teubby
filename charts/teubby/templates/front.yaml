@@ -6,7 +6,7 @@ metadata:
   labels:
     {{- include "teubby.labels" . | nindent 4 }}
     {{- include "teubby.component" (dict "ctx" . "component" "front") | nindent 4 }}
-    app.kubernetes.io/version: {{ .Values.front.image.tag | quote }}
+    app.kubernetes.io/version: {{ .Values.front.image.tag | default .Chart.AppVersion | quote }}
 spec:
   replicas: {{ .Values.front.replicas }}
   revisionHistoryLimit: 3
@@ -32,7 +32,7 @@ spec:
       securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
         - name: front
-          image: "{{ .Values.front.image.repository }}:{{ .Values.front.image.tag }}"
+          image: "{{ .Values.front.image.repository }}:{{ .Values.front.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.front.image.pullPolicy }}
           env:
             - { name: TZ, value: {{ .Values.timezone | quote }} }

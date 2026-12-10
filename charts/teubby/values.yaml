@@ -121,7 +121,7 @@ front:
   replicas: 1
   image:
     repository: ghcr.io/orysse/teubby-front
-    tag: "0.8.0"
+    tag: ""                 # default: the chart's appVersion (one version for both images)
     pullPolicy: IfNotPresent
   tmpSizeLimit: 16Mi
   resources:

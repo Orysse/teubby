@@ -1,8 +1,9 @@
 name: Build
 
-# Every push and PR builds and tests teubby-back and its image.
-# A tag vX.Y.Z publishes ghcr.io/orysse/teubby-back:X.Y.Z (and :X.Y); Renovate then
-# opens the bump in homelab-cluster.
+# Every push and PR checks the flake (Go tests, nginx -t, node --check) and builds both images.
+# A tag vX.Y.Z publishes ghcr.io/orysse/teubby-back and ghcr.io/orysse/teubby-front as X.Y.Z
+# and X.Y, and the chart as oci://ghcr.io/orysse/charts/teubby:X.Y.Z. Renovate then opens
+# the bumps in homelab-cluster.
 on:
   push:
     branches: [main]
@@ -23,17 +24,21 @@ jobs:
       - uses: cachix/install-nix-action@v31
       - name: Check the flake
         run: nix flake check
-      - name: Build the image
-        run: nix build .#image
+      - name: Build the images
+        run: |
+          nix build .#image -o result-back
+          nix build .#front-image -o result-front
       - name: Push to ghcr.io
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           REGISTRY_AUTH: ${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}
         run: |
           version="${GITHUB_REF_NAME#v}"
-          for tag in "$version" "${version%.*}"; do
-            nix run nixpkgs#skopeo -- copy --dest-creds "$REGISTRY_AUTH" \
-              docker-archive:result "docker://ghcr.io/orysse/teubby-back:$tag"
+          for image in back front; do
+            for tag in "$version" "${version%.*}"; do
+              nix run nixpkgs#skopeo -- copy --dest-creds "$REGISTRY_AUTH" \
+                "docker-archive:result-$image" "docker://ghcr.io/orysse/teubby-$image:$tag"
+            done
           done
 
   # Helm chart (charts/teubby): lint, render and validate on every push and PR.

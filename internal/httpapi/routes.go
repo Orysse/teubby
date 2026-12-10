@@ -27,7 +27,7 @@ type Deps struct {
 }
 
 // New returns the full handler. Anything not listed is a 404 (ServeMux default).
-// The pages and /static/ are served by teubby-front on the same host.
+// The pages and /static/ are served by the front image (front/) on the same host.
 func New(d Deps) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/session", func(w http.ResponseWriter, r *http.Request) { session(w, r, d.Sessions, features(d.Cfg)) })
@@ -133,7 +133,7 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 }
 
 // headers: the back only returns JSON, redirects and plain-text errors, so its CSP
-// forbids everything. The pages' CSP lives in teubby-front's nginx.conf.
+// forbids everything. The pages' CSP lives in front/nginx.conf.
 func headers(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()

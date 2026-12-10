@@ -1,6 +1,6 @@
 # Teubby protocol (v1)
 
-This is the contract between the Go server (teubby-back) and the front (teubby-front: client page and player page).
+This is the contract between the Go server (the back end, repo root) and the pages in `front/` (client page and player page).
 The WebSocket source of truth is `internal/ws/protocol.go`; the HTTP routes are in `internal/httpapi/routes.go`.
 
 ## HTTP routes and who serves them

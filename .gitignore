@@ -1,7 +1,9 @@
 result
+result-*
 *.db
 *.db-*
 *.bak-*
 backups/
 .env
+# Playwright screenshots, at any depth (also front/).
 .playwright-mcp/

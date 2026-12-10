@@ -1,5 +1,5 @@
 {
-  description = "teubby-back: Teubby's Go server (queues, rotation, votes, auth, WebSocket)";
+  description = "teubby: Teubby's Go server (queues, rotation, votes, auth, WebSocket) and its pages (front/, nginx)";
 
   # nixpkgs-unstable on purpose: yt-dlp must follow YouTube changes closely.
   # `nix flake update` (or the Renovate lock PR) is the yt-dlp update procedure.
@@ -14,9 +14,40 @@
       ];
       forAll = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
-      # The version lives in VERSION and tags the image.
+      # One version for everything: VERSION tags both images and fills the front's /version.txt.
       version = nixpkgs.lib.fileContents ./VERSION;
       rev = self.shortRev or self.dirtyShortRev or "dev";
+
+      # The front: plain files, no build step, just copied into the store.
+      mkSite =
+        pkgs:
+        pkgs.runCommand "teubby-front-${version}" { } ''
+          cp -r --no-preserve=mode ${
+            pkgs.lib.fileset.toSource {
+              root = ./front;
+              fileset = pkgs.lib.fileset.unions [
+                ./front/index.html
+                ./front/login.html
+                ./front/join.html
+                ./front/admin.html
+                ./front/manage.html
+                ./front/join_room.html
+                ./front/player.html
+                ./front/player_login.html
+                ./front/static
+              ];
+            }
+          } $out
+          # Kiosks poll this to reload on a new front version (served no-store, see front/nginx.conf).
+          echo ${version} > $out/version.txt
+        '';
+
+      mkNginxConf =
+        pkgs:
+        pkgs.replaceVars ./front/nginx.conf {
+          mime = "${pkgs.nginx}/conf/mime.types";
+          root = mkSite pkgs;
+        };
     in
     {
       packages = forAll (
@@ -66,7 +97,35 @@
                 "TEUBBY_YTDLP_PATH=/bin/yt-dlp"
               ];
               Labels = {
-                "org.opencontainers.image.source" = "https://github.com/Orysse/teubby-back";
+                "org.opencontainers.image.source" = "https://github.com/Orysse/teubby";
+                "org.opencontainers.image.version" = version;
+                "org.opencontainers.image.revision" = rev;
+              };
+            };
+          };
+
+          front = mkSite pkgs;
+
+          # nginx serving front/, as 65534:65534 on 8080; writes only to /tmp.
+          front-image = pkgs.dockerTools.buildLayeredImage {
+            name = "ghcr.io/orysse/teubby-front";
+            tag = version;
+            contents = [ pkgs.dockerTools.fakeNss ];
+            extraCommands = "mkdir -m 1777 tmp";
+            config = {
+              Cmd = [
+                "${pkgs.nginx}/bin/nginx"
+                "-e"
+                "stderr"
+                "-c"
+                "${mkNginxConf pkgs}"
+                "-g"
+                "daemon off;"
+              ];
+              User = "65534:65534";
+              ExposedPorts."8080/tcp" = { };
+              Labels = {
+                "org.opencontainers.image.source" = "https://github.com/Orysse/teubby";
                 "org.opencontainers.image.version" = version;
                 "org.opencontainers.image.revision" = rev;
               };
@@ -74,6 +133,18 @@
           };
         }
       );
+
+      apps = forAll (pkgs: {
+        # The front image's nginx on http://localhost:8080 (pages only: /api and /ws need the back).
+        front-preview = {
+          type = "app";
+          program = toString (
+            pkgs.writeShellScript "teubby-front-preview" ''
+              exec ${pkgs.nginx}/bin/nginx -e stderr -c ${mkNginxConf pkgs} -g 'daemon off;'
+            ''
+          );
+        };
+      });
 
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {
@@ -86,9 +157,15 @@
         };
       });
 
-      # The package's checkPhase runs `go test ./...`.
       checks = forAll (pkgs: {
+        # The package's checkPhase runs `go test ./...`.
         teubby = self.packages.${pkgs.stdenv.hostPlatform.system}.teubby;
+        # nginx -t on the front's real config, plus a syntax check of every JS file.
+        front = pkgs.runCommand "teubby-front-check" { nativeBuildInputs = [ pkgs.nodejs ]; } ''
+          ${pkgs.nginx}/bin/nginx -t -e stderr -c ${mkNginxConf pkgs}
+          for f in ${mkSite pkgs}/static/*.js; do node --check "$f"; done
+          touch $out
+        '';
       });
 
       nixosModules.teubby-kiosk = ./nix/kiosk.nix;
