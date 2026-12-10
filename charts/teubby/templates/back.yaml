@@ -1,7 +1,10 @@
 {{- include "teubby.validate" . -}}
 {{- $fn := include "teubby.fullname" . -}}
 {{- $p := .Values.back.persistence -}}
-{{- if and $p.enabled (not $p.existingClaim) }}
+{{- $db := .Values.database -}}
+{{- $pg := eq $db.type "postgres" -}}
+{{- $parts := and $pg (or $db.host (not $db.uriKey)) -}}
+{{- if and (not $pg) $p.enabled (not $p.existingClaim) }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -75,7 +78,24 @@ spec:
                 secretKeyRef: { name: {{ .Values.oidc.existingSecret | quote }}, key: {{ .Values.oidc.clientIdKey | quote }} }
             - { name: TEUBBY_OIDC_CLIENT_SECRET_FILE, value: /run/secrets/oidc/client_secret }
             - { name: TEUBBY_CONFIG_FILE, value: /etc/teubby/config.json }
+            {{- if not $pg }}
             - { name: TEUBBY_DB_PATH, value: /data/teubby.db }
+            {{- else if $parts }}
+            - { name: TEUBBY_DATABASE_HOST, value: {{ $db.host | quote }} }
+            - { name: TEUBBY_DATABASE_PORT, value: {{ $db.port | quote }} }
+            - { name: TEUBBY_DATABASE_NAME, value: {{ $db.name | quote }} }
+            - { name: TEUBBY_DATABASE_SSLMODE, value: {{ $db.sslmode | quote }} }
+            {{- if $db.user }}
+            - { name: TEUBBY_DATABASE_USER, value: {{ $db.user | quote }} }
+            {{- else }}
+            - name: TEUBBY_DATABASE_USER
+              valueFrom:
+                secretKeyRef: { name: {{ $db.existingSecret | quote }}, key: {{ $db.userKey | quote }} }
+            {{- end }}
+            - { name: TEUBBY_DATABASE_PASSWORD_FILE, value: /run/secrets/database/password }
+            {{- else }}
+            - { name: TEUBBY_DATABASE_URL_FILE, value: /run/secrets/database/uri }
+            {{- end }}
             - { name: TEUBBY_YTDLP_PATH, value: /bin/yt-dlp }
             {{- with .Values.tuning }}
             - { name: TEUBBY_PRESENCE_GRACE, value: {{ .presenceGrace | quote }} }
@@ -115,7 +135,14 @@ spec:
           resources: {{- toYaml .Values.back.resources | nindent 12 }}
           securityContext: {{- toYaml .Values.containerSecurityContext | nindent 12 }}
           volumeMounts:
+            {{- if not $pg }}
             - { name: data, mountPath: /data }
+            {{- else }}
+            - { name: database, mountPath: /run/secrets/database, readOnly: true }
+            {{- if $db.import.fromClaim }}
+            - { name: import, mountPath: /import, readOnly: true }
+            {{- end }}
+            {{- end }}
             - { name: tmp, mountPath: /tmp }
             - { name: policy, mountPath: /etc/teubby, readOnly: true }
             - { name: oidc, mountPath: /run/secrets/oidc, readOnly: true }
@@ -127,6 +154,7 @@ spec:
             - { name: token-key, mountPath: /run/secrets/token-key, readOnly: true }
             {{- end }}
       volumes:
+        {{- if not $pg }}
         - name: data
           {{- if not $p.enabled }}
           emptyDir: {}
@@ -134,6 +162,24 @@ spec:
           persistentVolumeClaim:
             claimName: {{ default (printf "%s-data" $fn) $p.existingClaim }}
           {{- end }}
+        {{- else }}
+        - name: database
+          secret:
+            secretName: {{ $db.existingSecret | quote }}
+            defaultMode: 0440
+            items:
+              {{- if $parts }}
+              - { key: {{ $db.passwordKey | quote }}, path: password }
+              {{- else }}
+              - { key: {{ $db.uriKey | quote }}, path: uri }
+              {{- end }}
+        {{- if $db.import.fromClaim }}
+        - name: import
+          persistentVolumeClaim:
+            claimName: {{ $db.import.fromClaim | quote }}
+            readOnly: true
+        {{- end }}
+        {{- end }}
         - name: tmp
           emptyDir:
             sizeLimit: {{ .Values.back.tmpSizeLimit }}

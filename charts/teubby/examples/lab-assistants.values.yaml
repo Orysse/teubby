@@ -1,4 +1,6 @@
-# Lab with declarative rooms: OIDC only, no local accounts, no invites, own Spotify app, no Navidrome.
+# Lab with declarative rooms: OIDC only, no local accounts, no invites, own Spotify app, no Navidrome,
+# PostgreSQL from a CloudNativePG cluster (no PVC).
+# The CloudNativePG cluster `teubby-pg` writes the Secret teubby-pg-app (key `uri`) itself.
 # Secrets to create beforehand (namespace of the release):
 #   kubectl create secret generic teubby-oidc --from-literal=client_id=... --from-literal=client_secret=...
 #   kubectl create secret generic teubby-spotify --from-literal=client_id=... --from-literal=client_secret=...
@@ -6,6 +8,10 @@
 publicOrigin: https://teubby.lab.example.org
 trustedProxies: [10.42.0.0/16]
 timezone: Europe/Paris
+
+database:
+  type: postgres
+  existingSecret: teubby-pg-app   # uriKey defaults to `uri`
 
 oidc:
   issuer: https://sso.lab.example.org

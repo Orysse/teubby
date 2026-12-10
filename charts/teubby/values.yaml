@@ -1,4 +1,4 @@
-# Teubby: two Deployments (back: Go + SQLite, front: static nginx) behind one public host.
+# Teubby: two Deployments (back: Go + SQLite or PostgreSQL, front: static nginx) behind one public host.
 # Secrets are never set here: create them yourself and reference them with existingSecret.
 
 # Public origin, scheme://host[:port] only (https, or http on localhost). REQUIRED.
@@ -52,6 +52,32 @@ navidrome:
   # Player gain (dB, -20 to 0) for songs without ReplayGain tags.
   defaultGainDb: -6
 
+# Database engine.
+#   sqlite (default): a file on back.persistence (/data/teubby.db), with daily backups next to it.
+#   postgres: an existing PostgreSQL. No PVC is created or mounted (back.persistence is ignored),
+#     the back's internal backups are off (backups are the database's job). Two ways to connect:
+#     - URI mode (uriKey set, host empty): existingSecret[uriKey] holds a full postgres:// URI,
+#       e.g. CloudNativePG's <cluster>-app Secret and its `uri` key;
+#     - parts mode (host set, or uriKey ""): host/port/name/sslmode below, the user from `user` or
+#       existingSecret[userKey], the password from existingSecret[passwordKey], e.g. the Zalando
+#       operator's <user>.<cluster>.credentials... Secret (keys username and password).
+database:
+  type: sqlite              # sqlite | postgres
+  existingSecret: ""        # REQUIRED with postgres
+  uriKey: uri               # URI mode
+  host: ""                  # parts mode: REQUIRED, e.g. teubby-pg.db.svc.cluster.local
+  port: 5432
+  name: ""                  # parts mode: REQUIRED, the database name
+  sslmode: require          # disable | allow | prefer | require | verify-ca | verify-full
+  user: ""                  # parts mode: the user; empty: read from existingSecret[userKey]
+  userKey: username
+  passwordKey: password
+  # Switchover from SQLite: mount the old SQLite PVC read-only at /import, then run once
+  #   kubectl exec deploy/<release>-teubby-back -- teubby import-sqlite /import/teubby.db
+  # and remove it afterwards. See the chart README.
+  import:
+    fromClaim: ""           # name of the existing PVC (the old <release>-teubby-data)
+
 # Tuning, the back end's defaults. Durations use Go syntax (150s, 4h).
 tuning:
   presenceGrace: 150s       # time before an absent person's queue is deleted
@@ -99,7 +125,8 @@ back:
     repository: ghcr.io/orysse/teubby-back
     tag: ""                 # default: the chart's appVersion
     pullPolicy: IfNotPresent
-  # Always 1 replica: SQLite and the rooms' state live in the process (strategy Recreate).
+  # Always 1 replica: the rooms' state lives in the process (strategy Recreate).
+  # The SQLite volume; ignored with database.type postgres.
   persistence:
     enabled: true           # false: an emptyDir, the database is lost with the pod
     existingClaim: ""       # use this PVC instead of creating one
@@ -199,6 +226,10 @@ networkPolicy:
   navidrome:
     to: []
     port: 4533
+  # Postgres (database.type postgres), e.g. the operator's pods in another namespace.
+  database:
+    to: []
+    port: 5432
 #  to:
 #    - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: music } }
 #      podSelector: { matchLabels: { app.kubernetes.io/name: navidrome } }

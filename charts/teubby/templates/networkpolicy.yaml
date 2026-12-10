@@ -35,6 +35,10 @@ spec:
     - to: {{- toYaml $np.navidrome.to | nindent 8 }}
       ports: [{ port: {{ $np.navidrome.port }}, protocol: TCP }]
     {{- end }}
+    {{- if and (eq .Values.database.type "postgres") $np.database.to }}
+    - to: {{- toYaml $np.database.to | nindent 8 }}
+      ports: [{ port: {{ $np.database.port }}, protocol: TCP }]
+    {{- end }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

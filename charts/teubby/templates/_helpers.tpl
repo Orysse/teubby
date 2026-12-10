@@ -44,6 +44,16 @@ app.kubernetes.io/instance: {{ .ctx.Release.Name }}
 {{- if not .Values.spotify.existingSecret }}{{ fail "spotify.existingSecret is required when spotify.enabled" }}{{ end -}}
 {{- if not .Values.tokenKey.existingSecret }}{{ fail "tokenKey.existingSecret is required when spotify.enabled (kubectl create secret generic teubby-token-key --from-literal=key=\"$(openssl rand -base64 32)\")" }}{{ end -}}
 {{- end -}}
+{{- with .Values.database -}}
+{{- if not (has .type (list "sqlite" "postgres")) }}{{ fail "database.type must be sqlite or postgres" }}{{ end -}}
+{{- if eq .type "postgres" -}}
+{{- if not .existingSecret }}{{ fail "database.existingSecret is required when database.type is postgres" }}{{ end -}}
+{{- if or .host (not .uriKey) -}}
+{{- if not .host }}{{ fail "database.host is required in parts mode (database.uriKey empty)" }}{{ end -}}
+{{- if not .name }}{{ fail "database.name is required in parts mode (database.host set)" }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- if .Values.navidrome.enabled -}}
 {{- if not .Values.navidrome.url }}{{ fail "navidrome.url is required when navidrome.enabled" }}{{ end -}}
 {{- if not .Values.navidrome.user }}{{ fail "navidrome.user is required when navidrome.enabled" }}{{ end -}}

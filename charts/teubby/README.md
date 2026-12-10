@@ -1,10 +1,10 @@
 # teubby Helm chart
 
-Self-host [Teubby](https://github.com/Orysse/teubby) from one `values.yaml`: the back end (Go, SQLite, one replica) and the front end (static nginx) behind one public host.
+Self-host [Teubby](https://github.com/Orysse/teubby) from one `values.yaml`: the back end (Go, SQLite or PostgreSQL, one replica) and the front end (static nginx) behind one public host.
 
 ## Prerequisites
 
-- Kubernetes 1.25+, a persistent volume provisioner (the SQLite database lives on a PVC).
+- Kubernetes 1.25+, and either a persistent volume provisioner (SQLite, the default: the database lives on a PVC) or a PostgreSQL database (`database.type: postgres`: no volume at all).
 - An OIDC provider (the back end requires one today): a client with callback URL `https://<host>/auth/callback` and a Secret with its client id and secret.
 - An Ingress controller or a Gateway API gateway.
 
@@ -61,6 +61,66 @@ kubectl create secret generic teubby-token-key --from-literal=key="$(openssl ran
 
 `tokenKey` encrypts users' Spotify refresh tokens and is required with `spotify.enabled`. Back it up with the database.
 
+## Database
+
+`database.type: sqlite` (default) keeps the database in `/data/teubby.db` on a PVC (`back.persistence`), with daily backups next to it.
+
+`database.type: postgres` uses an existing PostgreSQL: no PVC is created or mounted (`back.persistence` is ignored), `/tmp` stays an emptyDir, the schema is created at startup, and backups are the database's job (the back's internal backups are off). The credentials come from `database.existingSecret` (required), mounted as files. Two ways to connect:
+
+- **URI mode** (default: `uriKey: uri`, `host` empty): the Secret's `uriKey` holds a full `postgres://` URI. CloudNativePG writes exactly that in its `<cluster>-app` Secret:
+
+  ```yaml
+  database:
+    type: postgres
+    existingSecret: teubby-pg-app    # CloudNativePG cluster "teubby-pg"
+  ```
+
+- **Parts mode** (`host` set, or `uriKey: ""`): the chart passes `host`, `port` (5432), `name`, `sslmode` (`require`) and the user, and mounts the password; the back builds the URL. The user is `database.user`, or else the Secret's `userKey` (`username`); the password is the Secret's `passwordKey` (`password`). `host` and `name` are required. For the Zalando operator, whose Secret `<user>.<cluster>.credentials.postgresql.acid.zalan.do` holds `username` and `password`:
+
+  ```yaml
+  database:
+    type: postgres
+    existingSecret: teubby.teubby-pg.credentials.postgresql.acid.zalan.do
+    host: teubby-pg.db.svc.cluster.local   # the cluster's Service
+    name: teubby
+    # user: teubby                         # or leave empty: read from the Secret's `username`
+  ```
+
+With `networkPolicy.enabled`, list the database pods under `networkPolicy.database.to` (port 5432 by default).
+
+### Switching from SQLite to PostgreSQL
+
+`teubby import-sqlite` copies every table in one transaction, moves the id sequences past the imported ids, checks the row count of every table and prints them. It refuses unless the PostgreSQL schema is freshly migrated and empty: only the rooms that `serve` creates at boot (room `default`, declared rooms) may exist, and they are replaced. It works on a copy of the file in `/tmp` (raise `back.tmpSizeLimit` if `teubby.db` is bigger than about 100 MiB) and never writes to the old volume.
+
+Names below use `<release>-teubby`, the chart's full name (just `teubby` when the release is named `teubby`).
+
+1. **Create the database**, e.g. a CloudNativePG `Cluster` named `teubby-pg` (its `teubby-pg-app` Secret appears with it).
+2. **Keep the old volume**: once `database.type` is `postgres` the chart stops rendering its PVC, and Helm would delete it on upgrade. Annotate it first (nothing to do if you used `back.persistence.existingClaim`):
+
+   ```sh
+   kubectl annotate pvc <release>-teubby-data helm.sh/resource-policy=keep
+   ```
+
+3. **Deploy with PostgreSQL and the old volume mounted read-only at `/import`**, at a quiet moment (the import refuses once someone has logged in to the new deployment):
+
+   ```yaml
+   database:
+     type: postgres
+     existingSecret: teubby-pg-app
+     import:
+       fromClaim: <release>-teubby-data
+   ```
+
+4. **Import**:
+
+   ```sh
+   kubectl exec deploy/<release>-teubby-back -- teubby import-sqlite /import/teubby.db
+   ```
+
+   If it refuses because data arrived meanwhile, empty the database (drop and recreate it, or its tables), restart the back and run it again.
+5. **Restart** the back, which still holds the boot-time rooms in memory: `kubectl rollout restart deploy/<release>-teubby-back`.
+6. **Clean up**: remove `database.import.fromClaim`, upgrade, check the site, then `kubectl delete pvc <release>-teubby-data`.
+
 ## Exposure
 
 Enable one of `ingress` or `httpRoute`. Both send `/ws/`, `/auth/`, `/api/` and `/healthz` to the back and everything else to the front.
@@ -79,7 +139,7 @@ Then open `https://<host>/player/login` on the kiosk and paste the token.
 
 ## NetworkPolicy
 
-`networkPolicy.enabled` creates standard policies: the back accepts 8080 from `networkPolicy.ingressFrom` only and may reach DNS, the public internet on 443 (private ranges excluded), and the peers you list under `networkPolicy.oidc.to` / `networkPolicy.navidrome.to` (an in-cluster issuer or Navidrome). The front accepts the same ingress and has no egress. Set `ingressFrom` to your controller's or gateway's namespace.
+`networkPolicy.enabled` creates standard policies: the back accepts 8080 from `networkPolicy.ingressFrom` only and may reach DNS, the public internet on 443 (private ranges excluded), and the peers you list under `networkPolicy.oidc.to` / `networkPolicy.navidrome.to` / `networkPolicy.database.to` (an in-cluster issuer, Navidrome or PostgreSQL). The front accepts the same ingress and has no egress. Set `ingressFrom` to your controller's or gateway's namespace.
 
 ## Values reference
 
@@ -103,7 +163,13 @@ Then open `https://<host>/player/login` on the kiosk and paste the token.
 | `extraEnv` | `[]` | extra env entries for the back (`TEUBBY_ADMINS`, ...) |
 | `policy` | local accounts, invites, rooms `ui` | rendered as JSON to the policy ConfigMap (`TEUBBY_CONFIG_FILE`); see `values.yaml` |
 | `back.image.repository` / `tag` | `ghcr.io/orysse/teubby-back` / appVersion | back image |
-| `back.persistence.*` | 1Gi, RWO, default class | `enabled`, `existingClaim`, `storageClass`, `size`, `accessModes`, `annotations` |
+| `database.type` | `sqlite` | `sqlite` (PVC) or `postgres` (no PVC), see [Database](#database) |
+| `database.existingSecret` | `""` | required with `postgres` |
+| `database.uriKey` | `uri` | URI mode: key of a full `postgres://` URI (CloudNativePG) |
+| `database.host`, `port`, `name`, `sslmode` | `""`, `5432`, `""`, `require` | parts mode (`host` set or `uriKey: ""`); `host` and `name` required |
+| `database.user` / `userKey` / `passwordKey` | `""` / `username` / `password` | parts mode: the user (or its key in the Secret) and the password key |
+| `database.import.fromClaim` | `""` | PVC mounted read-only at `/import` for `teubby import-sqlite` |
+| `back.persistence.*` | 1Gi, RWO, default class | SQLite only: `enabled`, `existingClaim`, `storageClass`, `size`, `accessModes`, `annotations` |
 | `back.resources` | 192Mi request, 1Gi limit | yt-dlp and deno need the memory |
 | `back.tmpSizeLimit` | `128Mi` | `/tmp` emptyDir |
 | `front.replicas` | `1` | front replicas (the back is always 1) |
@@ -120,7 +186,7 @@ Then open `https://<host>/player/login` on the kiosk and paste the token.
 | `httpRoute.responseHeaders` | HSTS, nosniff, referrer policy | set on every rule |
 | `networkPolicy.enabled` | `false` | standard NetworkPolicies |
 | `networkPolicy.ingressFrom` | `ingress-nginx` namespace | peers allowed to reach the pods |
-| `networkPolicy.oidc` / `navidrome` | `to: []`, ports 443 / 4533 | extra egress peers |
+| `networkPolicy.oidc` / `navidrome` / `database` | `to: []`, ports 443 / 4533 / 5432 | extra egress peers |
 
 ## Releases
 
