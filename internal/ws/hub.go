@@ -282,6 +282,20 @@ func (h *Hub) handleClient(ctx context.Context, c *conn, msg any) {
 	case *SpotifyCmd:
 		h.handleSpotify(ctx, c, m)
 		return
+	case *InviteCreate:
+		if !isAdmin {
+			h.sendError(c, m.RequestID, room.ErrForbidden)
+			return
+		}
+		h.createInvite(ctx, c, m)
+		return
+	case *AdminCmd:
+		if !isAdmin {
+			h.sendError(c, m.RequestID, room.ErrForbidden)
+			return
+		}
+		h.handleAdmin(ctx, c, m)
+		return
 	case *QueueRemove:
 		cmd, reqID = room.RemoveItem{Sub: sub, IsAdmin: isAdmin, ItemID: m.ItemID}, m.RequestID
 	case *PlayCmd:

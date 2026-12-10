@@ -167,8 +167,12 @@ func (s *Sessions) RequirePlayer(next http.Handler) http.Handler {
 }
 
 // IsAdmin is computed from the current config on every request and command,
-// never cached. Emails only count when the IdP marked them verified.
+// never cached. Emails only count when the IdP marked them verified. A local
+// account is never admin, whatever TEUBBY_ADMINS or the stored flags say.
 func IsAdmin(cfg config.Config, u store.User) bool {
+	if IsLocalSub(u.Sub) {
+		return false
+	}
 	return u.OIDCAdmin || cfg.AdminSubs[u.Sub] || (u.EmailVerified && u.Email != "" && cfg.AdminEmails[strings.ToLower(u.Email)])
 }
 

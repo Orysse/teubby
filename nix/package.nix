@@ -9,7 +9,7 @@ buildGoModule {
     fileset = lib.fileset.unions [ ../go.mod ../go.sum ../cmd ../internal ];
   };
 
-  vendorHash = "sha256-zZSlO8NA9+jVk1KLKRkhtd04yNMqwZn4MU2C5Za2U8Y=";
+  vendorHash = "sha256-lIyBVrdHwlQ/S7hqLHZmD6uVBnEgH0/m65VEi0mrhTc=";
 
   # Pure Go (modernc.org/sqlite): a static binary. checkPhase runs `go test`
   # on every package; the fake yt-dlp in internal/track/testdata uses #!/bin/sh.

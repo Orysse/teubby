@@ -248,6 +248,63 @@ type SpotifyCmd struct {
 	RequestID string `json:"request_id,omitempty"`
 }
 
+// InviteCreate is invite.create (admin). Days defaults to 7; MaxUses null is unlimited.
+type InviteCreate struct {
+	Header
+	RequestID string `json:"request_id,omitempty"`
+	Days      *int   `json:"days,omitempty"`
+	MaxUses   *int   `json:"max_uses"`
+	Note      string `json:"note,omitempty"`
+}
+
+// AdminCmd is invite.list, invite.revoke, account.list and account.delete (admin).
+type AdminCmd struct {
+	Header
+	RequestID string `json:"request_id,omitempty"`
+	ID        int64  `json:"id,omitempty"`  // invite.revoke
+	Sub       string `json:"sub,omitempty"` // account.delete
+}
+
+type InviteCreated struct {
+	Header
+	RequestID string `json:"request_id"`
+	ID        int64  `json:"id"`
+	URL       string `json:"url"` // holds the token: shown once, never stored in clear
+	ExpiresAt int64  `json:"expires_at"`
+	MaxUses   *int   `json:"max_uses"`
+}
+
+type InviteView struct {
+	ID            int64  `json:"id"`
+	CreatedByName string `json:"created_by_name"`
+	CreatedAt     int64  `json:"created_at"`
+	ExpiresAt     int64  `json:"expires_at"`
+	MaxUses       *int   `json:"max_uses"`
+	Uses          int    `json:"uses"`
+	Revoked       bool   `json:"revoked"`
+	Note          string `json:"note"`
+}
+
+type InvitesMsg struct {
+	Header
+	RequestID string       `json:"request_id"`
+	Invites   []InviteView `json:"invites"`
+}
+
+type AccountView struct {
+	Sub         string `json:"sub"`
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name"`
+	CreatedAt   int64  `json:"created_at"`
+	InviteNote  string `json:"invite_note"`
+}
+
+type AccountsMsg struct {
+	Header
+	RequestID string        `json:"request_id"`
+	Accounts  []AccountView `json:"accounts"`
+}
+
 // --- server -> player ---
 
 type Play struct {
@@ -312,6 +369,11 @@ var clientTypes = map[string]func() any{
 	"playlist.import_cancel": func() any { return &ImportCancel{} },
 	"spotify.playlists":      func() any { return &SpotifyCmd{} },
 	"spotify.disconnect":     func() any { return &SpotifyCmd{} },
+	"invite.create":          func() any { return &InviteCreate{} },
+	"invite.list":            func() any { return &AdminCmd{} },
+	"invite.revoke":          func() any { return &AdminCmd{} },
+	"account.list":           func() any { return &AdminCmd{} },
+	"account.delete":         func() any { return &AdminCmd{} },
 }
 
 var playerTypes = map[string]func() any{

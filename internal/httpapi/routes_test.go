@@ -27,7 +27,7 @@ func newHandler(t *testing.T) (http.Handler, *auth.Sessions) {
 	cfg := config.Config{PublicOrigin: "https://teubby.example", PublicHost: "teubby.example"}
 	sess := &auth.Sessions{Store: st, Cfg: cfg, Now: time.Now}
 	// OIDC stays nil: discovery needs a provider and its routes are covered in internal/auth.
-	return New(Deps{Cfg: cfg, Store: st, Sessions: sess, PlayerLogin: &auth.PlayerLogin{Sessions: sess, Limiter: auth.NewLimiter()},
+	return New(Deps{Cfg: cfg, Store: st, Sessions: sess, PlayerLogin: &auth.PlayerLogin{Sessions: sess, Limiter: auth.NewLimiter()}, Local: auth.NewLocal(sess, nil),
 		Hub: ws.NewHub(cfg, st, sess, nil)}), sess
 }
 
@@ -68,12 +68,12 @@ func TestRoutes(t *testing.T) {
 func TestAPISession(t *testing.T) {
 	h, sess := newHandler(t)
 	ctx := context.Background()
-	check := func(name string, w *httptest.ResponseRecorder, code int, want map[string]string) {
+	check := func(name string, w *httptest.ResponseRecorder, code int, want map[string]any) {
 		t.Helper()
 		if w.Code != code || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Content-Type") != "application/json" {
 			t.Fatalf("%s: %d %v", name, w.Code, w.Header())
 		}
-		var got map[string]string
+		var got map[string]any
 		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -82,7 +82,7 @@ func TestAPISession(t *testing.T) {
 		}
 	}
 
-	check("none", get(h, "/api/session"), http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+	check("none", get(h, "/api/session"), http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
 	check("bogus cookie", get(h, "/api/session", &http.Cookie{Name: auth.UserCookie, Value: "x"}), http.StatusUnauthorized, nil)
 
 	sess.Store.UpsertUser(ctx, store.User{Sub: "u", Name: "U"}, 1)
@@ -91,11 +91,11 @@ func TestAPISession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	check("user", get(h, "/api/session", uc), 200, map[string]string{"kind": "user", "csrf": auth.CSRFToken(se)})
+	check("user", get(h, "/api/session", uc), 200, map[string]any{"kind": "user", "csrf": auth.CSRFToken(se), "local": false})
 
 	id, _, _ := auth.CreatePlayer(ctx, sess.Store, "salle", time.Now())
 	pc, _ := sess.NewPlayer(ctx, id)
-	check("player", get(h, "/api/session", pc), 200, map[string]string{"kind": "player"})
+	check("player", get(h, "/api/session", pc), 200, map[string]any{"kind": "player"})
 	// A player cookie sent under the user cookie name is not a user session.
 	check("player as user", get(h, "/api/session", &http.Cookie{Name: auth.UserCookie, Value: pc.Value}), http.StatusUnauthorized, nil)
 }
@@ -176,6 +176,58 @@ func TestHealthz(t *testing.T) {
 	for _, leak := range []string{"secret", "version", "Secret"} {
 		if strings.Contains(body, leak) {
 			t.Errorf("healthz leaks %q: %s", leak, body)
+		}
+	}
+}
+
+func TestLocalAccountRoundTrip(t *testing.T) {
+	h, sess := newHandler(t)
+	ctx := context.Background()
+	if w := get(h, "/api/prelogin?for=bogus"); w.Code != http.StatusBadRequest {
+		t.Fatalf("unknown for: %d", w.Code)
+	}
+	w := get(h, "/api/prelogin?for=local")
+	var body struct{ CSRF string }
+	json.Unmarshal(w.Body.Bytes(), &body)
+	var pre *http.Cookie
+	for _, c := range w.Result().Cookies() {
+		if c.Name == "teubby_csrf_local" {
+			pre = c
+		}
+	}
+	if w.Code != 200 || pre == nil || pre.Value != body.CSRF || pre.Path != "/auth/local" || !pre.HttpOnly || !pre.Secure || pre.SameSite != http.SameSiteStrictMode {
+		t.Fatalf("prelogin local: %d %+v", w.Code, pre)
+	}
+	_, code, _, err := auth.CreateInvite(ctx, sess.Store, "admin", time.Now(), 7, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := get(h, "/auth/local/invite?code="+url.QueryEscape(code)); w.Code != 200 {
+		t.Fatalf("invite check: %d", w.Code)
+	}
+	r := httptest.NewRequest("POST", "/auth/local/register", strings.NewReader(
+		`{"code":"`+code+`","username":"Zoe","display_name":"Zoé","password":"long enough passphrase"}`))
+	r.Header.Set("Origin", "https://teubby.example")
+	r.Header.Set("X-CSRF-Token", body.CSRF)
+	r.AddCookie(pre)
+	rw := httptest.NewRecorder()
+	h.ServeHTTP(rw, r)
+	var uc *http.Cookie
+	for _, c := range rw.Result().Cookies() {
+		if c.Name == auth.UserCookie {
+			uc = c
+		}
+	}
+	if rw.Code != http.StatusCreated || uc == nil {
+		t.Fatalf("register: %d %s", rw.Code, rw.Body)
+	}
+	if w := get(h, "/api/session", uc); w.Code != 200 || !strings.Contains(w.Body.String(), `"local":true`) || !strings.Contains(w.Body.String(), `"username":"zoe"`) {
+		t.Fatalf("session: %d %s", w.Code, w.Body)
+	}
+	// the other local routes are mounted (403/401 without CSRF or session, not 404/405)
+	for path, want := range map[string]int{"/auth/local/login": 403, "/auth/local/password": 401} {
+		if w := do(h, "POST", path, ""); w.Code != want {
+			t.Errorf("POST %s: %d want %d", path, w.Code, want)
 		}
 	}
 }

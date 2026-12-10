@@ -22,6 +22,7 @@ type Deps struct {
 	OIDC        *auth.OIDC
 	Spotify     *auth.SpotifyConnect // nil: the /auth/spotify/ routes are not mounted
 	PlayerLogin http.Handler
+	Local       *auth.Local
 	Hub         *ws.Hub
 }
 
@@ -31,9 +32,18 @@ func New(d Deps) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/session", func(w http.ResponseWriter, r *http.Request) { session(w, r, d.Sessions) })
 	mux.HandleFunc("GET /api/prelogin", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"csrf": auth.SetPreLoginCSRF(w)})
+		set, ok := auth.PreLoginFor(r.URL.Query().Get("for"))
+		if !ok {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad_request"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"csrf": set(w)})
 	})
 	mux.Handle("POST /player/login", d.PlayerLogin)
+	mux.HandleFunc("POST /auth/local/login", d.Local.Login)
+	mux.HandleFunc("GET /auth/local/invite", d.Local.Invite)
+	mux.HandleFunc("POST /auth/local/register", d.Local.Register)
+	mux.HandleFunc("POST /auth/local/password", d.Local.Password)
 	mux.HandleFunc("GET /auth/login", d.OIDC.Login)
 	mux.HandleFunc("GET /auth/callback", d.OIDC.Callback)
 	mux.HandleFunc("POST /auth/logout", d.Sessions.Logout)
@@ -50,7 +60,8 @@ func New(d Deps) http.Handler {
 }
 
 // session tells the front which session the browser holds. A user session wins
-// over a player one; only the user kind gets its CSRF token (for the logout form).
+// over a player one; only the user kind gets its CSRF token (for the logout form)
+// and "local" (plus "username" for local accounts, for the password change form).
 func session(w http.ResponseWriter, r *http.Request, s *auth.Sessions) {
 	for _, kind := range []string{auth.KindUser, auth.KindPlayer} {
 		se, err := s.FromRequest(r, kind)
@@ -64,7 +75,17 @@ func session(w http.ResponseWriter, r *http.Request, s *auth.Sessions) {
 			return
 		}
 		if kind == auth.KindUser {
-			writeJSON(w, http.StatusOK, map[string]string{"kind": kind, "csrf": auth.CSRFToken(se)})
+			res := map[string]any{"kind": kind, "csrf": auth.CSRFToken(se), "local": false}
+			if auth.IsLocalSub(se.UserSub) {
+				a, err := s.Store.LocalAccountBySub(r.Context(), se.UserSub)
+				if err != nil {
+					slog.Error("api session", "err", err)
+					writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "unavailable"})
+					return
+				}
+				res["local"], res["username"] = true, a.Username
+			}
+			writeJSON(w, http.StatusOK, res)
 		} else {
 			writeJSON(w, http.StatusOK, map[string]string{"kind": kind})
 		}

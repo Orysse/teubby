@@ -45,20 +45,27 @@ const (
 	limitEntries = 10000
 )
 
-// Limiter is a sliding window of 5 attempts per minute per key.
+// Limiter is a sliding window of max attempts per window per key.
 type Limiter struct {
 	Now       func() time.Time
+	max       int
+	window    time.Duration
 	mu        sync.Mutex
 	hits      map[string][]time.Time
 	lastPurge time.Time
 }
 
-func NewLimiter() *Limiter { return &Limiter{Now: time.Now, hits: map[string][]time.Time{}} }
+// NewLimiter allows 5 attempts per minute (player login).
+func NewLimiter() *Limiter { return NewLimiterN(limitHits, limitWindow) }
 
-func recent(h []time.Time, now time.Time) []time.Time {
+func NewLimiterN(max int, window time.Duration) *Limiter {
+	return &Limiter{Now: time.Now, max: max, window: window, hits: map[string][]time.Time{}}
+}
+
+func recent(h []time.Time, now time.Time, window time.Duration) []time.Time {
 	out := h[:0:0]
 	for _, t := range h {
-		if now.Sub(t) < limitWindow {
+		if now.Sub(t) < window {
 			out = append(out, t)
 		}
 	}
@@ -81,7 +88,7 @@ func (l *Limiter) Allow(key string) bool {
 	defer l.mu.Unlock()
 	if now.Sub(l.lastPurge) >= limitWindow {
 		for k, h := range l.hits {
-			if len(recent(h, now)) == 0 {
+			if len(recent(h, now, l.window)) == 0 {
 				delete(l.hits, k)
 			}
 		}
@@ -91,8 +98,8 @@ func (l *Limiter) Allow(key string) bool {
 	if !known && len(l.hits) >= limitEntries {
 		return false // fail closed when the table is full
 	}
-	h = recent(h, now)
-	if len(h) >= limitHits {
+	h = recent(h, now, l.window)
+	if len(h) >= l.max {
 		l.hits[key] = h
 		return false
 	}

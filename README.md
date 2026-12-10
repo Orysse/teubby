@@ -2,7 +2,7 @@
 
 Teubby plays YouTube, SoundCloud and Navidrome tracks on the office room's screen and speakers. Everyone adds tracks from their phone or laptop by pasting a link or searching. Each person has their own queue, and the server takes one track from each queue in turn.
 
-This repo is the **server** (Go, one binary, SQLite): the only source of truth for queues, rotation, votes and rights. It handles OIDC login, sessions, CSRF and player tokens. The pages (`/`, `/player`, `/player/login`, `/static/`) live in [teubby-front](https://github.com/Orysse/teubby-front); both images sit behind the same host and are path-routed.
+This repo is the **server** (Go, one binary, SQLite): the only source of truth for queues, rotation, votes and rights. It handles OIDC login, local accounts created from invite links, sessions, CSRF and player tokens. The pages (`/`, `/player`, `/player/login`, `/static/`) live in [teubby-front](https://github.com/Orysse/teubby-front); both images sit behind the same host and are path-routed.
 
 - **Player**: `/player`, full screen in Chromium (kiosk) on the room PC. It is the only sound output and plays through the official iframes (an `<audio>` element for Navidrome).
 - **Client**: `/`, on everyone's device. Queue, votes, what's playing, optional muted mirror.
@@ -20,7 +20,7 @@ This repo is the **server** (Go, one binary, SQLite): the only source of truth f
 - **Data**: mount a volume on `/data` (the image sets `TEUBBY_DB_PATH=/data/teubby.db`), writable by uid/gid 65534 (`fsGroup: 65534`). Run **one replica** (SQLite, and the room state lives in the process); use `strategy: Recreate`.
 - **Backups**: `serve` writes `<db dir>/backups/teubby-YYYYMMDD.db` once a day (checked at startup and every hour) and keeps the 7 newest. Copy that directory off the volume if you want off-site copies.
 - **Secret**: mount the OIDC client secret as a file and point `TEUBBY_OIDC_CLIENT_SECRET_FILE` at it. The Pocket-ID client's callback URL is `https://<host>/auth/callback`.
-- **Proxies**: set `TEUBBY_TRUSTED_PROXIES` to the CIDR the gateway's Envoy connects from (the pod CIDR with Cilium), otherwise `X-Forwarded-For` is ignored and the player-login rate limit keys on the proxy's IP.
+- **Proxies**: set `TEUBBY_TRUSTED_PROXIES` to the CIDR the gateway's Envoy connects from (the pod CIDR with Cilium), otherwise `X-Forwarded-For` is ignored and the login rate limits (player and local accounts) key on the proxy's IP.
 - **Probes**: `GET /healthz` (503 when the database is unreachable). The root filesystem can be read-only: the image only writes to `/tmp` (yt-dlp cache) and `/data`.
 
 ## Players (CLI via kubectl exec)
@@ -34,6 +34,18 @@ kubectl exec -n teubby deploy/teubby-back -- teubby player revoke <id>    # disc
 ```
 
 On the kiosk, open `https://<host>/player/login`, paste the token and submit. The session lasts 365 days.
+
+## Local accounts (invite links)
+
+For people without an account on the OIDC provider. An admin creates an invite from the client page (`invite.create` over the WebSocket: 1 to 90 days, optional maximum number of uses, a note) and sends the `https://<host>/join?code=…` link. It is shown once; the server stores only its SHA-256. The guest picks a username, a display name and a password, and gets a normal user session. Admins list and revoke invites (`invite.list`, `invite.revoke`) and list and delete local accounts (`account.list`, `account.delete`). Deleting an account removes its sessions, queue, folders and Spotify link, and disconnects it.
+
+- **Never admin**: a `local:` account is never admin, whatever `TEUBBY_ADMINS` says.
+- **Passwords**: argon2id (m=64 MiB, t=3, p=1), at most 2 hashes at once; when both slots stay busy for more than 2 s the answer is 503 `busy`. Passwords are 10 to 128 characters, not the username, not a common password; there are no composition rules.
+- **Brute force**: per IP, 10 logins per minute and 5 registrations per hour. Per account, 5 wrong passwords lock it for 15 min, doubling up to 24 h. The answer never says whether the account is locked, unknown or the password is wrong; the logs do.
+- **Routing**: `/auth/local/*` is under `/auth/`, so it already goes to this service. The `/join` page belongs to teubby-front.
+- **Migration**: 006 adds the `invites` and `local_accounts` tables (`<db>.bak-5` is written first).
+
+Endpoints, flows, limits and threat notes are in [docs/protocol.md](docs/protocol.md#local-accounts).
 
 ## Deploy the kiosk (room PC)
 

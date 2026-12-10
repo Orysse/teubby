@@ -17,6 +17,9 @@ Both images share one public host; the gateway routes by path.
 | GET | `/api/prelogin` | back | see below |
 | POST | `/player/login` | back | form `csrf`, `token`; double-submit check against the `teubby_csrf_pre` cookie; 303 to `/player` with the `teubby_player` cookie, 403 on bad CSRF, 401 on bad token, 429 when rate-limited |
 | GET | `/auth/login`, `/auth/callback` | back | OIDC code flow; the callback redirects to `/` |
+| POST | `/auth/local/login`, `/auth/local/register`, `/auth/local/password` | back | local accounts, JSON, see [Local accounts](#local-accounts) |
+| GET | `/auth/local/invite?code=…` | back | invite check, see [Local accounts](#local-accounts) |
+| GET | `/join?code=…` | front | invite landing page (registration form) |
 | POST | `/auth/logout` | back | form field `csrf` = the user session's token; 303 to `/`, 403 on bad CSRF |
 | GET | `/auth/spotify/login`, `/auth/spotify/callback` | back | per-user Spotify connection, see below (only mounted when Spotify connect is enabled, 404 otherwise) |
 | GET | `/ws/client`, `/ws/player` | back | WebSockets, below |
@@ -32,7 +35,7 @@ Tells a page which session the browser holds (cookies only, `credentials: 'same-
 
 | Session | Status | Body |
 |---|---|---|
-| user (`teubby_session`) | 200 | `{"kind":"user","csrf":"<token>"}`: the per-session token, to put in the logout form's `csrf` field |
+| user (`teubby_session`) | 200 | `{"kind":"user","csrf":"<token>","local":false}`: the per-session token, to put in the logout form's `csrf` field (and in `X-CSRF-Token` for `/auth/local/password`). A local account gets `"local":true,"username":"<username>"`: show "changer le mot de passe" |
 | player (`teubby_player`) | 200 | `{"kind":"player"}` |
 | none, expired or revoked | 401 | `{"error":"unauthorized"}` |
 | database error | 503 | `{"error":"unavailable"}` (not a logout: retry) |
@@ -59,6 +62,54 @@ Disconnecting (`spotify.disconnect`) deletes the stored token; Spotify's API can
 ### `GET /api/prelogin`
 
 Sets the pre-login CSRF cookie `teubby_csrf_pre` (random, HttpOnly, Secure, SameSite=Strict, Path=/player/login, 10 min) and returns the same value as `{"csrf":"<token>"}`. The player login page puts it in the form's hidden `csrf` field before submitting to `POST /player/login`.
+
+`GET /api/prelogin?for=local` does the same for the local login and registration forms: cookie `teubby_csrf_local`, Path=/auth/local, same flags. The page sends the value in the `X-CSRF-Token` header. Any other `for` value gets 400 `{"error":"bad_request"}`. Each cookie is only sent to its own path, so one token cannot be replayed on the other form.
+
+## Local accounts
+
+Username/password accounts for people outside the OIDC provider. Nobody can sign up without an invite link, and only admins (OIDC admins) can create invites. **A local account is never admin**: `IsAdmin` is false for any `local:` sub, even when `TEUBBY_ADMINS` lists it. The OIDC callback refuses any IdP subject that starts with `local:`.
+
+Every endpoint takes and returns JSON (`Cache-Control: no-store`). Request bodies are capped at 4 KiB, and unknown fields get 400 `bad_request`. Every POST needs:
+- an `Origin` header exactly equal to the public origin;
+- an `X-CSRF-Token` header. For login and register it must match the `teubby_csrf_local` cookie (double submit). For password it must be the session's own token, from `/api/session`.
+
+Otherwise the answer is 403 `{"error":"forbidden"}`.
+
+| Request | Success | Errors |
+|---|---|---|
+| `POST /auth/local/login` `{"username","password"}` | 204 + `teubby_session` cookie | 401 `invalid_credentials`, 429 `rate_limited`, 503 `busy` |
+| `GET /auth/local/invite?code=…` | 200 `{"valid":true,"expires_at":<unix s>}` | 404 `{"valid":false}`, 429 `rate_limited` |
+| `POST /auth/local/register` `{"code","username","display_name","password"}` | 201 + `teubby_session` cookie | 400 `invalid_username`, `invalid_display_name`, `weak_password`, `invalid_invite`; 409 `username_taken`; 429 `rate_limited`; 503 `busy` |
+| `POST /auth/local/password` `{"current_password","new_password"}` | 204 + a new `teubby_session` cookie | 401 `unauthorized` (no session), 401 `invalid_credentials` (wrong current password), 403 `forbidden` (bad CSRF/Origin, or not a local account), 400 `weak_password`, 429 `rate_limited`, 503 `busy` |
+
+Rules:
+- **Username**: trimmed and lowercased, then `^[a-z0-9][a-z0-9._-]{2,31}$`. `admin`, `root`, `teubby` and `system` are reserved. Login lowercases too.
+- **Display name**: trimmed, 1 to 40 characters, no control characters.
+- **Password**: 10 to 128 characters (counted in Unicode characters, not bytes), not equal to the username (ignoring case), and not on an embedded list of common passwords (ignoring case). There are no composition rules.
+- **Invite**: not expired, not revoked, and `uses < max_uses` (null means unlimited). Registration increments `uses` in the same transaction that creates the account. Registrations are serialized, so a single-use invite creates exactly one account.
+
+Flows:
+- **Invite**: an admin sends `invite.create` and gets `<origin>/join?code=<token>`. The front's `/join` page calls `GET /auth/local/invite`, then `GET /api/prelogin?for=local`, then `POST /auth/local/register`.
+- **Login**: `GET /api/prelogin?for=local`, then `POST /auth/local/login`. On 204, navigate to `/`.
+- Login and registration rotate the session: a `teubby_session` the browser already holds is deleted, its sockets close with 4003, and a new session is issued. Login and registration also clear `teubby_csrf_local`.
+- **Password change**: every session of the user is deleted and a new one is issued for this browser. The page must reload after the 204. Its socket, and those of the user's other devices, close with 4003 at the next session check (within 5 s).
+- **On 4003**, a local user's page goes to its own login form, not `/auth/login`.
+
+Limits and parameters:
+- **IP rate limits** (sliding windows, IPv6 grouped by /64, real IP through `TEUBBY_TRUSTED_PROXIES`):
+  - login and password change: 10 per minute;
+  - invite check: 10 per minute;
+  - registration: 5 per hour. Only attempts that pass the input rules count, so a typo in the form does not use up the budget.
+- **Account lockout**: 5 consecutive wrong passwords lock the account for 15 min. Every further 5 failures doubles the lock, up to 24 h. A successful login resets the counter. While locked, every attempt (even with the right password) gets the same `invalid_credentials` after the same hash work, and does not add to the counter. The server logs the reason (`unknown_user`, `locked`, `wrong_password`), never the password, and never an unknown username.
+- **Hashing**: argon2id with m=64 MiB, t=3, p=1, a 16-byte salt and a 32-byte key, stored as a PHC string (`$argon2id$v=19$m=65536,t=3,p=1$<salt>$<hash>`, unpadded base64). The parameters live in the string. A login whose hash has other parameters rehashes with the current ones. At most 2 hashes run at once (2 × 64 MiB); a request that waits more than 2 s for a slot gets 503 `busy`.
+- **Unknown usernames** are verified against a fixed dummy hash, so they cost the same as known ones and get the same 401.
+
+Threat notes:
+- Login and register CSRF use a double-submit cookie. It only stops cross-site forms; the IP rate limits and the lockout are what stop scripted guessing.
+- `username_taken` tells whoever holds a valid invite that the username exists. This is needed for registration, and it is rate-limited.
+- The lockout lets an attacker who knows a username lock that person out for up to 24 h. The rate limits slow this down, and an admin can delete and re-invite the account.
+- Invite tokens are 256-bit random values. Only their SHA-256 is stored, and the link is shown once. Anyone holding a link can register until it expires, runs out of uses or is revoked.
+- Deleting an account (`account.delete`) deletes its users row. The cascade removes the account, its sessions, queue, rotation slot, folders and Spotify link. The room drops it as on a `leave`, and its sockets close with 4003. Its play history rows stay until the retention purge.
 
 ## WebSocket connection
 
@@ -87,7 +138,7 @@ Times: `server_time` and `position_at` are Unix **milliseconds** from the server
 | 1008 | rate limit, or `incompatible_version` | reconnect (reload the page on `incompatible_version`) |
 | 1009 | message larger than 16 KiB | reconnect |
 | 4001 | `replaced`: another player connected | player: **do not reconnect**, show "remplacé" |
-| 4003 | `revoked`: session deleted, expired, revoked or logged out | **do not reconnect**; client: go to `/auth/login` |
+| 4003 | `revoked`: session deleted, expired, revoked or logged out, password changed, account deleted | **do not reconnect**; client: go to `/auth/login` (a local account: to the local login form) |
 | other (1006, …) | network loss, slow consumer | reconnect after 1 to 30 s with jitter |
 
 ## Server → client
@@ -143,6 +194,16 @@ Reply to `spotify.playlists`, to the connection that sent it: the user's own, fo
 ```
 `id` is always 22 base62 characters (other entries are skipped): import one with `playlist.import` and `url` = `https://open.spotify.com/playlist/<id>`. `owner` is the owner's display name (or id). `tracks` is Spotify's count, before the import skips local files and episodes.
 
+### `invite_created`, `invites` and `accounts` (admins only)
+
+Replies to the admin commands, with the command's `request_id`:
+```json
+{"v":1,"type":"invite_created","request_id":"i1","id":4,"url":"https://teubby.example/join?code=<token>","expires_at":1767225600,"max_uses":5}
+{"v":1,"type":"invites","request_id":"i2","invites":[{"id":4,"created_by_name":"Alice","created_at":1766620800,"expires_at":1767225600,"max_uses":5,"uses":1,"revoked":false,"note":"stagiaires"}]}
+{"v":1,"type":"accounts","request_id":"a1","accounts":[{"sub":"local:6f1c…","username":"zoe","display_name":"Zoé","created_at":1766620900,"invite_note":"stagiaires"}]}
+```
+`url` holds the token: it is shown **once** and never stored in clear (the server keeps only its SHA-256). `max_uses` is `null` for unlimited. `invites` is newest first. `invite.revoke` is answered by `invites`, and `account.delete` by `accounts`.
+
 ### `search_results`
 Reply to `search`, to the connection that sent it.
 ```json
@@ -172,7 +233,7 @@ Reply to a command that failed. `request_id` echoes the command's `request_id` (
 | yt-dlp timeout or broken | `resolver_unavailable` |
 | queue limit (30), also for `folder.to_queue` when nothing could be added | `queue_full` |
 | unknown item or stale `play_id` | `not_found` |
-| missing rights | `forbidden` |
+| missing rights (including the `invite.*` and `account.*` commands for non-admins) | `forbidden` |
 | vote impossible: the voter is not in the rotation, has an empty queue, or owns the current track | `vote_not_allowed` |
 | server busy, a `queue.add` or `folder.add` already running for this user, or a `search` already running for this user, or a `playlist.import` already running for this user | `busy` |
 | `nd` used while Navidrome is not configured (`search`, `queue.add`, `folder.add`); a Spotify playlist while Spotify is not configured; `spotify.playlists` or `spotify.disconnect` while Spotify connect is not enabled | `source_disabled` |
@@ -213,6 +274,11 @@ Reply to a command that failed. `request_id` echoes the command's `request_id` (
 | `playlist.import_cancel` | `{"v":1,"type":"playlist.import_cancel","job_id":"…"}` | job owner (`not_found` otherwise) |
 | `spotify.playlists` | `{"v":1,"type":"spotify.playlists","request_id":"sp1"}` | any user with a Spotify connection, one at a time |
 | `spotify.disconnect` | `{"v":1,"type":"spotify.disconnect"}` | yourself: deletes your link and the server's cached token |
+| `invite.create` | `{"v":1,"type":"invite.create","request_id":"i1","days":7,"max_uses":null,"note":"stagiaires"}` | admin. `days` 1 to 90 (default 7); `max_uses` `null` (unlimited) or 1 to 1000; `note` up to 60 characters, no control characters. Otherwise `bad_request` |
+| `invite.list` | `{"v":1,"type":"invite.list","request_id":"i2"}` | admin |
+| `invite.revoke` | `{"v":1,"type":"invite.revoke","request_id":"i3","id":4}` | admin (`not_found` for an unknown id) |
+| `account.list` | `{"v":1,"type":"account.list","request_id":"a1"}` | admin |
+| `account.delete` | `{"v":1,"type":"account.delete","request_id":"a2","sub":"local:6f1c…"}` | admin; `local:` subs only (`bad_request` otherwise, `not_found` if unknown). Deletes the account, its sessions, queue (as a `leave`), folders and Spotify link, and closes its sockets with 4003 |
 
 Success has no direct reply: the next `state` shows the result. Folder commands are answered by a `folders` message instead, `search` by `search_results`, `playlist.import` by `import_progress` (or an `error` if the playlist cannot be read), `playlist.import_cancel` by `import_done`, `spotify.playlists` by `spotify_playlists`, `spotify.disconnect` by a `spotify` message. `queue.add`, `folder.add` and `search` can take up to 20 s, because yt-dlp (or Navidrome) runs then.
 

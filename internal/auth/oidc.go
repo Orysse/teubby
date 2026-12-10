@@ -95,6 +95,9 @@ func (o *OIDC) callback(w http.ResponseWriter, r *http.Request) error {
 	if !eq(idt.Nonce, nonce) {
 		return errors.New("nonce mismatch")
 	}
+	if IsLocalSub(idt.Subject) {
+		return errors.New("oidc subject in the local: namespace") // would log in as a local account
+	}
 	var claims struct {
 		Name              string   `json:"name"`
 		PreferredUsername string   `json:"preferred_username"`
