@@ -2,6 +2,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -135,7 +136,7 @@ func serve(ctx context.Context) error {
 		slog.Info("spotify import disabled")
 	}
 	if hub.SPLink = auth.NewSpotifyConnect(sess, hub.Import.SP, "https://accounts.spotify.com"); hub.SPLink == nil {
-		slog.Info("spotify connect disabled (needs the Spotify app and TEUBBY_TOKEN_KEY_FILE)")
+		slog.Info("spotify connect disabled (needs the Spotify app and TEUBBY_TOKEN_KEY_FILE)", "token_key", cmp.Or(cfg.TokenKeyIssue, "ok"))
 	} else {
 		hub.SPLink.OnChange = hub.SpotifyChanged
 	}

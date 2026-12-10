@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/netip"
 	"net/url"
 	"os"
@@ -41,6 +42,7 @@ type Config struct {
 	SpotifyClientID     string // empty: Spotify imports are disabled
 	SpotifyClientSecret string
 	TokenKey            string  // TEUBBY_TOKEN_KEY_FILE content; empty: per-user Spotify connect is disabled
+	TokenKeyIssue       string  // why TokenKey is empty (logged at startup, never the key)
 	NDDefaultGainDB     float64 // player gain of Navidrome songs without ReplayGain data
 }
 
@@ -121,7 +123,7 @@ func Load() (Config, error) {
 		errs = append(errs, err)
 	}
 	c.SpotifyClientID, c.SpotifyClientSecret = loadSpotify()
-	c.TokenKey = optionalFile("TEUBBY_TOKEN_KEY_FILE")
+	c.TokenKey, c.TokenKeyIssue = loadTokenKey()
 	g, err := strconv.ParseFloat(get("TEUBBY_ND_DEFAULT_GAIN_DB", "-6", false), 64)
 	if err != nil || g < -20 || g > 0 {
 		errs = append(errs, errors.New("TEUBBY_ND_DEFAULT_GAIN_DB: must be a number between -20 and 0"))
@@ -230,4 +232,27 @@ func optionalFile(env string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(b))
+}
+
+// minTokenKey is the shortest accepted TEUBBY_TOKEN_KEY_FILE content (trimmed):
+// the cluster's generated value is 48 alphanumerics (~285 bits).
+const minTokenKey = 32
+
+// loadTokenKey reads TEUBBY_TOKEN_KEY_FILE. A missing, unreadable or short
+// key disables Spotify connect (never a startup error); why says which.
+func loadTokenKey() (key, why string) {
+	f := os.Getenv("TEUBBY_TOKEN_KEY_FILE")
+	if f == "" {
+		return "", "TEUBBY_TOKEN_KEY_FILE not set"
+	}
+	b, err := os.ReadFile(f)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", "TEUBBY_TOKEN_KEY_FILE: file missing"
+	} else if err != nil {
+		return "", "TEUBBY_TOKEN_KEY_FILE: unreadable: " + err.Error()
+	}
+	if key = strings.TrimSpace(string(b)); len(key) < minTokenKey {
+		return "", fmt.Sprintf("TEUBBY_TOKEN_KEY_FILE: shorter than %d bytes", minTokenKey)
+	}
+	return key, ""
 }

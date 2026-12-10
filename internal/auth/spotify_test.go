@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -402,5 +403,37 @@ func TestTokenCrypto(t *testing.T) {
 	}
 	if _, err := open(a, b1[:5], []byte("alice")); err == nil {
 		t.Fatal("short blob accepted")
+	}
+}
+
+// cancelAfter cancels the caller's context once the token endpoint has answered.
+type cancelAfter struct{ cancel func() }
+
+func (c cancelAfter) RoundTrip(r *http.Request) (*http.Response, error) {
+	res, err := http.DefaultTransport.RoundTrip(r)
+	if err == nil {
+		b, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		res.Body = io.NopCloser(bytes.NewReader(b))
+	}
+	c.cancel()
+	return res, err
+}
+
+func TestSpotifyRotationSurvivesCancel(t *testing.T) {
+	e := newSpEnv(t)
+	e.connect(t, e.userCookie(t, "alice"))
+	e.sp.mu.Lock()
+	e.sp.rotate = true
+	e.sp.mu.Unlock()
+	e.dropCache("alice")
+	ctx, cancel := context.WithCancel(context.Background())
+	e.sc.client.Transport = cancelAfter{cancel}
+	if tok, err := e.sc.AccessToken(ctx, "alice"); err != nil || tok == "" {
+		t.Fatalf("refresh: %q %v", tok, err)
+	}
+	l, _ := e.st.SpotifyLink(context.Background(), "alice")
+	if rt, err := open(e.sc.aead, l.RefreshEnc, []byte("alice")); err != nil || string(rt) != "rt-2" {
+		t.Fatalf("rotated token lost when the request was canceled: %q %v", rt, err)
 	}
 }

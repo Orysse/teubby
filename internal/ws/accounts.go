@@ -31,7 +31,7 @@ func (h *Hub) createInvite(ctx context.Context, c *conn, m *InviteCreate) {
 		return
 	}
 	slog.Info("invite created", "id", id, "by", c.user.Sub, "days", days)
-	c.enqueue(InviteCreated{hdr("invite_created"), m.RequestID, id, h.Cfg.PublicOrigin + "/join?code=" + url.QueryEscape(tok), exp, m.MaxUses})
+	c.enqueue(InviteCreated{hdr("invite_created"), m.RequestID, id, h.Cfg.PublicOrigin + "/join#code=" + url.QueryEscape(tok), exp, m.MaxUses})
 }
 
 // handleAdmin runs invite.list/revoke and account.list/delete (the caller checked admin rights).

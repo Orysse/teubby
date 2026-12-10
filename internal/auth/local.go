@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -35,11 +36,12 @@ func newLocalSub() string {
 	return fmt.Sprintf("%s%x-%x-%x-%x-%x", LocalPrefix, b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
-// CleanDisplayName trims name and checks it: 1 to 40 characters, no control characters.
+// CleanDisplayName trims name and checks it: 1 to 40 characters, no control
+// or format characters (bidi overrides such as U+202E, zero-width characters).
 func CleanDisplayName(name string) (string, bool) {
 	name = strings.TrimSpace(name)
 	n := utf8.RuneCountInString(name)
-	return name, n >= 1 && n <= 40 && strings.IndexFunc(name, unicode.IsControl) < 0
+	return name, n >= 1 && n <= 40 && strings.IndexFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) < 0
 }
 
 // lockFor returns how long to lock after failed consecutive failures (0: no lock).
@@ -52,6 +54,64 @@ func lockFor(failed int) time.Duration {
 		return lockMax
 	}
 	return min(lockBase<<k, lockMax)
+}
+
+// lockouts counts wrong passwords per (username, source) in memory, the
+// source being the client IP by /64 (IPv6) or /32 (IPv4): one source can only
+// lock itself out, never the account's owner elsewhere. The failed_logins and
+// locked_until columns of local_accounts are no longer read nor written.
+type lockouts struct {
+	mu        sync.Mutex
+	m         map[string]lockout
+	lastPurge time.Time
+}
+
+type lockout struct {
+	fails       int
+	until, last time.Time
+}
+
+func lockKey(username, ip string) string { return username + "\x00" + ipKey(ip) }
+
+func (lo *lockouts) locked(key string, now time.Time) bool {
+	lo.mu.Lock()
+	defer lo.mu.Unlock()
+	return now.Before(lo.m[key].until)
+}
+
+// fail counts one failure and returns the lock it starts (0: none).
+func (lo *lockouts) fail(key string, now time.Time) time.Duration {
+	lo.mu.Lock()
+	defer lo.mu.Unlock()
+	if lo.m == nil {
+		lo.m = map[string]lockout{}
+	}
+	if now.Sub(lo.lastPurge) >= limitWindow {
+		for k, e := range lo.m { // forgotten a day after the last failure, once unlocked
+			if now.Sub(e.last) >= lockMax && !now.Before(e.until) {
+				delete(lo.m, k)
+			}
+		}
+		lo.lastPurge = now
+	}
+	e, known := lo.m[key]
+	if !known && len(lo.m) >= limitEntries {
+		evictOldest(lo.m, func(e lockout) time.Time { return e.last })
+	}
+	e.fails++
+	e.last = now
+	d := lockFor(e.fails)
+	if d > 0 {
+		e.until = now.Add(d)
+	}
+	lo.m[key] = e
+	return d
+}
+
+func (lo *lockouts) reset(key string) {
+	lo.mu.Lock()
+	delete(lo.m, key)
+	lo.mu.Unlock()
 }
 
 // CreateInvite stores an invite and returns its token, shown once and never stored.
@@ -71,13 +131,17 @@ type Local struct {
 	Trusted         []netip.Prefix
 	LoginLimiter    *Limiter // 10/min per IP; also password changes
 	RegisterLimiter *Limiter // 5/hour per IP
-	InviteLimiter   *Limiter // 10/min per IP, GET /auth/local/invite
+	InviteLimiter   *Limiter // 10/min per IP, POST /auth/local/invite
+	FailBudget      *Limiter // 60 failed logins/min across all IPs (single key "")
+
+	locks lockouts
 }
 
 // NewLocal wires the documented limits.
 func NewLocal(s *Sessions, trusted []netip.Prefix) *Local {
 	return &Local{Sessions: s, Trusted: trusted, LoginLimiter: NewLimiterN(10, time.Minute),
-		RegisterLimiter: NewLimiterN(5, time.Hour), InviteLimiter: NewLimiterN(10, time.Minute)}
+		RegisterLimiter: NewLimiterN(5, time.Hour), InviteLimiter: NewLimiterN(10, time.Minute),
+		FailBudget: NewLimiterN(60, time.Minute)}
 }
 
 func jsonOut(w http.ResponseWriter, code int, v any) {
@@ -152,9 +216,11 @@ func (l *Local) startSession(w http.ResponseWriter, r *http.Request, sub string)
 	return nil
 }
 
-// Login handles POST /auth/local/login. Unknown user, locked account and wrong
+// Login handles POST /auth/local/login. Unknown user, locked source and wrong
 // password all run one argon2id verification and give the same 401; the
 // reason is only logged (never the password, nor an unknown username).
+// Every refusal spends the global FailBudget; once it is spent, logins get
+// 429 without hashing.
 func (l *Local) Login(w http.ResponseWriter, r *http.Request) {
 	ip, ok := l.preChecks(w, r, l.LoginLimiter)
 	if !ok {
@@ -164,9 +230,16 @@ func (l *Local) Login(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &in) {
 		return
 	}
+	if l.FailBudget.Full("") {
+		jsonErr(w, http.StatusTooManyRequests, "rate_limited")
+		return
+	}
 	ctx := r.Context()
 	now := l.Sessions.Now()
+	username := NormalizeUsername(in.Username)
+	lk := lockKey(username, ip)
 	refuse := func(reason, sub string) {
+		l.FailBudget.Allow("")
 		slog.Warn("local login refused", "reason", reason, "sub", sub, "ip", ip)
 		jsonErr(w, http.StatusUnauthorized, "invalid_credentials")
 	}
@@ -174,8 +247,8 @@ func (l *Local) Login(w http.ResponseWriter, r *http.Request) {
 		refuse("password_too_long", "") // can never match: nothing to hide
 		return
 	}
-	a, err := l.Sessions.Store.LocalAccountByUsername(ctx, NormalizeUsername(in.Username))
-	if errors.Is(err, store.ErrNotFound) || (err == nil && a.LockedUntil > now.Unix()) {
+	a, err := l.Sessions.Store.LocalAccountByUsername(ctx, username)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && l.locks.locked(lk, now)) {
 		if err := burnHash(ctx, in.Password); err != nil {
 			hashErr(w, err)
 			return
@@ -196,23 +269,13 @@ func (l *Local) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !match {
-		n, err := l.Sessions.Store.IncLoginFailures(ctx, a.Sub)
-		if err == nil {
-			if d := lockFor(n); d > 0 {
-				err = l.Sessions.Store.LockLocalAccount(ctx, a.Sub, now.Add(d).Unix())
-				slog.Warn("local account locked", "sub", a.Sub, "failures", n, "for", d)
-			}
-		}
-		if err != nil {
-			slog.Error("local login failure count", "err", err)
+		if d := l.locks.fail(lk, now); d > 0 {
+			slog.Warn("local login source locked", "sub", a.Sub, "ip", ip, "for", d)
 		}
 		refuse("wrong_password", a.Sub)
 		return
 	}
-	if err := l.Sessions.Store.ResetLoginFailures(ctx, a.Sub); err != nil {
-		hashErr(w, err)
-		return
-	}
+	l.locks.reset(lk)
 	if rehash {
 		if h, err := HashPassword(ctx, in.Password); err != nil {
 			slog.Warn("password rehash skipped", "sub", a.Sub, "err", err)
@@ -228,15 +291,20 @@ func (l *Local) Login(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// Invite handles GET /auth/local/invite?code=…; the lookup is by SHA-256 of the code.
+// Invite handles POST /auth/local/invite {"code"}; the lookup is by SHA-256
+// of the code. A POST body keeps the code out of URLs and access logs.
 func (l *Local) Invite(w http.ResponseWriter, r *http.Request) {
-	if !l.InviteLimiter.Allow(ClientIP(r, l.Trusted)) {
-		jsonErr(w, http.StatusTooManyRequests, "rate_limited")
+	if _, ok := l.preChecks(w, r, l.InviteLimiter); !ok {
 		return
 	}
-	code := r.URL.Query().Get("code")
-	exp, err := l.Sessions.Store.ValidInvite(r.Context(), HashToken(code), l.Sessions.Now().Unix())
-	if code == "" || errors.Is(err, store.ErrInvalidInvite) {
+	var in struct {
+		Code string `json:"code"`
+	}
+	if !decodeBody(w, r, &in) {
+		return
+	}
+	exp, err := l.Sessions.Store.ValidInvite(r.Context(), HashToken(in.Code), l.Sessions.Now().Unix())
+	if in.Code == "" || errors.Is(err, store.ErrInvalidInvite) {
 		jsonOut(w, http.StatusNotFound, map[string]bool{"valid": false})
 		return
 	} else if err != nil {
@@ -291,6 +359,10 @@ func (l *Local) Register(w http.ResponseWriter, r *http.Request) {
 		l.registerErr(w, ip, cmpErr(err, store.ErrUsernameTaken))
 		return
 	}
+	if taken, err := st.DisplayNameTaken(ctx, name); err != nil || taken {
+		l.registerErr(w, ip, cmpErr(err, store.ErrDisplayNameTaken))
+		return
+	}
 	hash, err := HashPassword(ctx, in.Password)
 	if err != nil {
 		hashErr(w, err)
@@ -330,6 +402,8 @@ func (l *Local) registerErr(w http.ResponseWriter, ip string, err error) {
 		jsonErr(w, http.StatusBadRequest, "invalid_invite")
 	case errors.Is(err, store.ErrUsernameTaken):
 		jsonErr(w, http.StatusConflict, "username_taken")
+	case errors.Is(err, store.ErrDisplayNameTaken):
+		jsonErr(w, http.StatusConflict, "display_name_taken")
 	default:
 		hashErr(w, err)
 	}
@@ -381,7 +455,7 @@ func (l *Local) Password(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusUnauthorized, "invalid_credentials")
 		return
 	}
-	match, _, err := VerifyPassword(ctx, a.PasswordHash, in.Current)
+	match, _, err := verifyPassword(ctx, pwSem, a.PasswordHash, in.Current)
 	if err != nil {
 		hashErr(w, err)
 		return
@@ -391,7 +465,7 @@ func (l *Local) Password(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusUnauthorized, "invalid_credentials")
 		return
 	}
-	hash, err := HashPassword(ctx, in.New)
+	hash, err := hashPassword(ctx, pwSem, in.New)
 	if err != nil {
 		hashErr(w, err)
 		return

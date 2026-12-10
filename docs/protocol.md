@@ -18,8 +18,8 @@ Both images share one public host; the gateway routes by path.
 | POST | `/player/login` | back | form `csrf`, `token`; double-submit check against the `teubby_csrf_pre` cookie; 303 to `/player` with the `teubby_player` cookie, 403 on bad CSRF, 401 on bad token, 429 when rate-limited |
 | GET | `/auth/login`, `/auth/callback` | back | OIDC code flow; the callback redirects to `/` |
 | POST | `/auth/local/login`, `/auth/local/register`, `/auth/local/password` | back | local accounts, JSON, see [Local accounts](#local-accounts) |
-| GET | `/auth/local/invite?code=…` | back | invite check, see [Local accounts](#local-accounts) |
-| GET | `/join?code=…` | front | invite landing page (registration form) |
+| POST | `/auth/local/invite` | back | invite check, see [Local accounts](#local-accounts) |
+| GET | `/join#code=…` | front | invite landing page (registration form); the code is in the fragment, so it never reaches a server or its logs |
 | POST | `/auth/logout` | back | form field `csrf` = the user session's token; 303 to `/`, 403 on bad CSRF |
 | GET | `/auth/spotify/login`, `/auth/spotify/callback` | back | per-user Spotify connection, see below (only mounted when Spotify connect is enabled, 404 otherwise) |
 | GET | `/ws/client`, `/ws/player` | back | WebSockets, below |
@@ -71,43 +71,44 @@ Username/password accounts for people outside the OIDC provider. Nobody can sign
 
 Every endpoint takes and returns JSON (`Cache-Control: no-store`). Request bodies are capped at 4 KiB, and unknown fields get 400 `bad_request`. Every POST needs:
 - an `Origin` header exactly equal to the public origin;
-- an `X-CSRF-Token` header. For login and register it must match the `teubby_csrf_local` cookie (double submit). For password it must be the session's own token, from `/api/session`.
+- an `X-CSRF-Token` header. For login, invite check and register it must match the `teubby_csrf_local` cookie (double submit). For password it must be the session's own token, from `/api/session`.
 
 Otherwise the answer is 403 `{"error":"forbidden"}`.
 
 | Request | Success | Errors |
 |---|---|---|
 | `POST /auth/local/login` `{"username","password"}` | 204 + `teubby_session` cookie | 401 `invalid_credentials`, 429 `rate_limited`, 503 `busy` |
-| `GET /auth/local/invite?code=…` | 200 `{"valid":true,"expires_at":<unix s>}` | 404 `{"valid":false}`, 429 `rate_limited` |
-| `POST /auth/local/register` `{"code","username","display_name","password"}` | 201 + `teubby_session` cookie | 400 `invalid_username`, `invalid_display_name`, `weak_password`, `invalid_invite`; 409 `username_taken`; 429 `rate_limited`; 503 `busy` |
+| `POST /auth/local/invite` `{"code"}` | 200 `{"valid":true,"expires_at":<unix s>}` | 404 `{"valid":false}`, 429 `rate_limited` |
+| `POST /auth/local/register` `{"code","username","display_name","password"}` | 201 + `teubby_session` cookie | 400 `invalid_username`, `invalid_display_name`, `weak_password`, `invalid_invite`; 409 `username_taken`, `display_name_taken`; 429 `rate_limited`; 503 `busy` |
 | `POST /auth/local/password` `{"current_password","new_password"}` | 204 + a new `teubby_session` cookie | 401 `unauthorized` (no session), 401 `invalid_credentials` (wrong current password), 403 `forbidden` (bad CSRF/Origin, or not a local account), 400 `weak_password`, 429 `rate_limited`, 503 `busy` |
 
 Rules:
 - **Username**: trimmed and lowercased, then `^[a-z0-9][a-z0-9._-]{2,31}$`. `admin`, `root`, `teubby` and `system` are reserved. Login lowercases too.
-- **Display name**: trimmed, 1 to 40 characters, no control characters.
+- **Display name**: trimmed, 1 to 40 characters, no control or format characters (Unicode Cf: bidi overrides such as U+202E, zero-width characters). At registration it must differ (ignoring case) from every existing user's display name, otherwise 409 `display_name_taken`.
 - **Password**: 10 to 128 characters (counted in Unicode characters, not bytes), not equal to the username (ignoring case), and not on an embedded list of common passwords (ignoring case). There are no composition rules.
 - **Invite**: not expired, not revoked, and `uses < max_uses` (null means unlimited). Registration increments `uses` in the same transaction that creates the account. Registrations are serialized, so a single-use invite creates exactly one account.
 
 Flows:
-- **Invite**: an admin sends `invite.create` and gets `<origin>/join?code=<token>`. The front's `/join` page calls `GET /auth/local/invite`, then `GET /api/prelogin?for=local`, then `POST /auth/local/register`.
+- **Invite**: an admin sends `invite.create` and gets `<origin>/join#code=<token>`. The front's `/join` page reads the code from `location.hash`, calls `GET /api/prelogin?for=local`, then `POST /auth/local/invite`, then `POST /auth/local/register`.
 - **Login**: `GET /api/prelogin?for=local`, then `POST /auth/local/login`. On 204, navigate to `/`.
 - Login and registration rotate the session: a `teubby_session` the browser already holds is deleted, its sockets close with 4003, and a new session is issued. Login and registration also clear `teubby_csrf_local`.
 - **Password change**: every session of the user is deleted and a new one is issued for this browser. The page must reload after the 204. Its socket, and those of the user's other devices, close with 4003 at the next session check (within 5 s).
 - **On 4003**, a local user's page goes to its own login form, not `/auth/login`.
 
 Limits and parameters:
-- **IP rate limits** (sliding windows, IPv6 grouped by /64, real IP through `TEUBBY_TRUSTED_PROXIES`):
+- **IP rate limits** (sliding windows, IPv6 grouped by /64, real IP through `TEUBBY_TRUSTED_PROXIES`; each IPv6 /48 and IPv4 /24 also gets 5 times the per-IP limit; when the 10,000-entry table is full the stalest entry is evicted):
   - login and password change: 10 per minute;
   - invite check: 10 per minute;
   - registration: 5 per hour. Only attempts that pass the input rules count, so a typo in the form does not use up the budget.
-- **Account lockout**: 5 consecutive wrong passwords lock the account for 15 min. Every further 5 failures doubles the lock, up to 24 h. A successful login resets the counter. While locked, every attempt (even with the right password) gets the same `invalid_credentials` after the same hash work, and does not add to the counter. The server logs the reason (`unknown_user`, `locked`, `wrong_password`), never the password, and never an unknown username.
-- **Hashing**: argon2id with m=64 MiB, t=3, p=1, a 16-byte salt and a 32-byte key, stored as a PHC string (`$argon2id$v=19$m=65536,t=3,p=1$<salt>$<hash>`, unpadded base64). The parameters live in the string. A login whose hash has other parameters rehashes with the current ones. At most 2 hashes run at once (2 × 64 MiB); a request that waits more than 2 s for a slot gets 503 `busy`.
+- **Global failure budget**: 60 failed logins per minute across all IPs. Once spent, logins get 429 `rate_limited` without hashing.
+- **Lockout** (per username and source, the source being the IP by /64 for IPv6 and /32 for IPv4, kept in memory): 5 consecutive wrong passwords from one source lock that source out of that username for 15 min. Every further 5 failures doubles the lock, up to 24 h. The right password from another source still works. A successful login from the source resets its counter. While locked, every attempt (even with the right password) gets the same `invalid_credentials` after the same hash work, and does not add to the counter. The server logs the reason (`unknown_user`, `locked`, `wrong_password`), never the password, and never an unknown username.
+- **Hashing**: argon2id with m=64 MiB, t=3, p=1, a 16-byte salt and a 32-byte key, stored as a PHC string (`$argon2id$v=19$m=65536,t=3,p=1$<salt>$<hash>`, unpadded base64). The parameters live in the string. A login whose hash has other parameters rehashes with the current ones. Login and registration run at most 2 hashes at once (2 × 64 MiB); password changes have 1 more slot of their own. A request that waits more than 2 s for a slot gets 503 `busy`.
 - **Unknown usernames** are verified against a fixed dummy hash, so they cost the same as known ones and get the same 401.
 
 Threat notes:
 - Login and register CSRF use a double-submit cookie. It only stops cross-site forms; the IP rate limits and the lockout are what stop scripted guessing.
 - `username_taken` tells whoever holds a valid invite that the username exists. This is needed for registration, and it is rate-limited.
-- The lockout lets an attacker who knows a username lock that person out for up to 24 h. The rate limits slow this down, and an admin can delete and re-invite the account.
+- The lockout is per source, so an attacker can only lock themselves out. The global failure budget, though, lets someone sending 60 wrong passwords a minute delay every local login.
 - Invite tokens are 256-bit random values. Only their SHA-256 is stored, and the link is shown once. Anyone holding a link can register until it expires, runs out of uses or is revoked.
 - Deleting an account (`account.delete`) deletes its users row. The cascade removes the account, its sessions, queue, rotation slot, folders and Spotify link. The room drops it as on a `leave`, and its sockets close with 4003. Its play history rows stay until the retention purge.
 
@@ -198,7 +199,7 @@ Reply to `spotify.playlists`, to the connection that sent it: the user's own, fo
 
 Replies to the admin commands, with the command's `request_id`:
 ```json
-{"v":1,"type":"invite_created","request_id":"i1","id":4,"url":"https://teubby.example/join?code=<token>","expires_at":1767225600,"max_uses":5}
+{"v":1,"type":"invite_created","request_id":"i1","id":4,"url":"https://teubby.example/join#code=<token>","expires_at":1767225600,"max_uses":5}
 {"v":1,"type":"invites","request_id":"i2","invites":[{"id":4,"created_by_name":"Alice","created_at":1766620800,"expires_at":1767225600,"max_uses":5,"uses":1,"revoked":false,"note":"stagiaires"}]}
 {"v":1,"type":"accounts","request_id":"a1","accounts":[{"sub":"local:6f1c…","username":"zoe","display_name":"Zoé","created_at":1766620900,"invite_note":"stagiaires"}]}
 ```

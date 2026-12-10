@@ -41,7 +41,7 @@ func New(d Deps) http.Handler {
 	})
 	mux.Handle("POST /player/login", d.PlayerLogin)
 	mux.HandleFunc("POST /auth/local/login", d.Local.Login)
-	mux.HandleFunc("GET /auth/local/invite", d.Local.Invite)
+	mux.HandleFunc("POST /auth/local/invite", d.Local.Invite)
 	mux.HandleFunc("POST /auth/local/register", d.Local.Register)
 	mux.HandleFunc("POST /auth/local/password", d.Local.Password)
 	mux.HandleFunc("GET /auth/login", d.OIDC.Login)

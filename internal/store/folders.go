@@ -26,10 +26,10 @@ type Folder struct {
 	Items []FolderItem
 }
 
-// CleanFolderName trims name and checks it: 1 to 40 characters, no control characters.
+// CleanFolderName trims name and checks it: 1 to 40 characters, no control or format characters.
 func CleanFolderName(name string) (string, error) {
 	name = strings.TrimSpace(name)
-	if n := utf8.RuneCountInString(name); n < 1 || n > 40 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+	if n := utf8.RuneCountInString(name); n < 1 || n > 40 || strings.IndexFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) >= 0 {
 		return "", ErrInvalidName
 	}
 	return name, nil

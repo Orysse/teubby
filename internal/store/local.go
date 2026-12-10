@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 )
 
 var (
-	ErrInvalidInvite = errors.New("invalid invite")
-	ErrUsernameTaken = errors.New("username taken")
+	ErrInvalidInvite    = errors.New("invalid invite")
+	ErrUsernameTaken    = errors.New("username taken")
+	ErrDisplayNameTaken = errors.New("display name taken")
 )
 
 // LocalAccount is a username/password account; its users row holds the display name.
@@ -16,6 +18,8 @@ type LocalAccount struct {
 	Sub          string
 	Username     string
 	PasswordHash string
+	// FailedLogins and LockedUntil mirror unused columns: lockouts are now kept
+	// in memory per (username, client IP), see auth.lockouts.
 	FailedLogins int
 	LockedUntil  int64 // 0: not locked
 }
@@ -65,22 +69,26 @@ func (s *Store) UsernameTaken(ctx context.Context, username string) (bool, error
 	return n > 0, err
 }
 
-// IncLoginFailures atomically adds one failure and returns the new count:
-// concurrent callers each see a distinct value.
-func (s *Store) IncLoginFailures(ctx context.Context, sub string) (int, error) {
-	var n int
-	err := s.q.QueryRowContext(ctx, `UPDATE local_accounts SET failed_logins = failed_logins + 1 WHERE sub = ? RETURNING failed_logins`, sub).Scan(&n)
-	return n, notFound(err)
-}
-
-func (s *Store) LockLocalAccount(ctx context.Context, sub string, until int64) error {
-	_, err := s.q.ExecContext(ctx, `UPDATE local_accounts SET locked_until = ? WHERE sub = ?`, until, sub)
-	return err
-}
-
-func (s *Store) ResetLoginFailures(ctx context.Context, sub string) error {
-	_, err := s.q.ExecContext(ctx, `UPDATE local_accounts SET failed_logins = 0, locked_until = NULL WHERE sub = ?`, sub)
-	return err
+// DisplayNameTaken reports whether a user already has name as display name,
+// ignoring case and surrounding spaces.
+// shortcut: scans every users row (Unicode case folding is not in SQLite); add a normalized indexed column if users reach the thousands.
+func (s *Store) DisplayNameTaken(ctx context.Context, name string) (bool, error) {
+	rows, err := s.q.QueryContext(ctx, `SELECT display_name FROM users`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	name = strings.TrimSpace(name)
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return false, err
+		}
+		if strings.EqualFold(strings.TrimSpace(n), name) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func (s *Store) SetPasswordHash(ctx context.Context, sub, hash string, now int64) error {
@@ -127,6 +135,11 @@ func (s *Store) RegisterLocal(ctx context.Context, tokenHash []byte, a LocalAcco
 			return err
 		} else if taken {
 			return ErrUsernameTaken
+		}
+		if taken, err := tx.DisplayNameTaken(ctx, displayName); err != nil {
+			return err
+		} else if taken {
+			return ErrDisplayNameTaken
 		}
 		if err := tx.UpsertUser(ctx, User{Sub: a.Sub, Name: displayName}, now); err != nil {
 			return err

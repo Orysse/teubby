@@ -45,12 +45,12 @@ type lenv struct {
 func newLocalEnv(t *testing.T) *lenv {
 	e := &lenv{env: newEnv(t)}
 	e.local = NewLocal(e.sess, e.sess.Cfg.TrustedProxies)
-	for _, l := range []*Limiter{e.local.LoginLimiter, e.local.RegisterLimiter, e.local.InviteLimiter} {
+	for _, l := range []*Limiter{e.local.LoginLimiter, e.local.RegisterLimiter, e.local.InviteLimiter, e.local.FailBudget} {
 		l.Now = func() time.Time { return e.now }
 	}
 	e.sess.OnLogout = func(h []byte) { e.mu.Lock(); e.logout = append(e.logout, h); e.mu.Unlock() }
 	e.mux.HandleFunc("POST /auth/local/login", e.local.Login)
-	e.mux.HandleFunc("GET /auth/local/invite", e.local.Invite)
+	e.mux.HandleFunc("POST /auth/local/invite", e.local.Invite)
 	e.mux.HandleFunc("POST /auth/local/register", e.local.Register)
 	e.mux.HandleFunc("POST /auth/local/password", e.local.Password)
 	return e
@@ -275,7 +275,7 @@ func TestRegisterHappyPath(t *testing.T) {
 	ctx := context.Background()
 	one := 2
 	id, code := e.invite(t, 7, &one)
-	if w := e.serve(httptest.NewRequest("GET", "/auth/local/invite?code="+code, nil)); w.Code != 200 || !strings.Contains(w.Body.String(), `"valid":true`) || !strings.Contains(w.Body.String(), `"expires_at"`) {
+	if w := e.post("/auth/local/invite", map[string]string{"code": code}, req{}); w.Code != 200 || !strings.Contains(w.Body.String(), `"valid":true`) || !strings.Contains(w.Body.String(), `"expires_at"`) {
 		t.Fatalf("invite check: %d %s", w.Code, w.Body)
 	}
 	w := e.post("/auth/local/register", reg(code, "  Alice.B  ", "  Alice B ", goodPW), req{})
@@ -326,7 +326,7 @@ func TestRegisterInvalidInvites(t *testing.T) {
 		if w := e.post("/auth/local/register", reg(code, "user-"+strings.ReplaceAll(name, " ", ""), "X", goodPW), req{}); w.Code != http.StatusBadRequest || errCode(w) != "invalid_invite" {
 			t.Errorf("%s: %d %s", name, w.Code, w.Body)
 		}
-		if w := e.serve(httptest.NewRequest("GET", "/auth/local/invite?code="+code, nil)); w.Code != 404 || strings.TrimSpace(w.Body.String()) != `{"valid":false}` {
+		if w := e.post("/auth/local/invite", map[string]string{"code": code}, req{}); w.Code != 404 || strings.TrimSpace(w.Body.String()) != `{"valid":false}` {
 			t.Errorf("%s check: %d %s", name, w.Code, w.Body)
 		}
 	}
@@ -465,19 +465,22 @@ func TestLockFor(t *testing.T) {
 
 func TestLockout(t *testing.T) {
 	e := newLocalEnv(t)
-	ctx := context.Background()
 	e.register(t, "alice")
+	const src = "10.5.5.5"
+	a := req{ip: src + ":1"}
 	fail := func(n int) {
 		for range n {
-			if w := e.login("alice", "wrong password", req{}); w.Code != 401 {
+			if w := e.login("alice", "wrong password", a); w.Code != 401 {
 				t.Fatalf("fail: %d", w.Code)
 			}
 		}
 	}
-	lockedFor := func() time.Duration {
-		a, _ := e.st.LocalAccountByUsername(ctx, "alice")
-		return time.Unix(a.LockedUntil, 0).Sub(e.now).Round(time.Minute)
+	entry := func() lockout {
+		e.local.locks.mu.Lock()
+		defer e.local.locks.mu.Unlock()
+		return e.local.locks.m[lockKey("alice", src)]
 	}
+	lockedFor := func() time.Duration { return entry().until.Sub(e.now).Round(time.Minute) }
 	fail(4)
 	if lockedFor() > 0 {
 		t.Fatal("locked after 4 failures")
@@ -486,16 +489,23 @@ func TestLockout(t *testing.T) {
 	if d := lockedFor(); d != 15*time.Minute {
 		t.Fatalf("first lock %v", d)
 	}
-	// locked: the right password gets the same answer, and still costs a hash
-	wrongW := e.login("alice", "wrong password", req{})
+	// source A is locked: the right password gets the same answer, and still costs a hash
+	wrongW := e.login("alice", "wrong password", a)
 	before := hashRuns.Load()
-	w := e.login("alice", goodPW, req{})
+	w := e.login("alice", goodPW, a)
 	if w.Code != 401 || w.Body.String() != wrongW.Body.String() || cookie(w, UserCookie) != nil || hashRuns.Load()-before != 1 {
 		t.Fatalf("locked login: %d %s hashes=%d", w.Code, w.Body, hashRuns.Load()-before)
 	}
 	// attempts while locked are not counted
-	if a, _ := e.st.LocalAccountByUsername(ctx, "alice"); a.FailedLogins != 5 {
-		t.Fatalf("failures while locked counted: %d", a.FailedLogins)
+	if n := entry().fails; n != 5 {
+		t.Fatalf("failures while locked counted: %d", n)
+	}
+	// source B (another IP) with the right password still gets in, and does not unlock A
+	if w := e.login("alice", goodPW, req{ip: "10.6.6.6:1"}); w.Code != http.StatusNoContent {
+		t.Fatalf("other source: %d %s", w.Code, w.Body)
+	}
+	if lockedFor() != 15*time.Minute {
+		t.Fatal("other source's login unlocked A")
 	}
 	e.now = e.now.Add(15*time.Minute + time.Second)
 	fail(5) // the lock doubles
@@ -503,15 +513,69 @@ func TestLockout(t *testing.T) {
 		t.Fatalf("second lock %v", d)
 	}
 	e.now = e.now.Add(31 * time.Minute)
-	if w := e.login("alice", goodPW, req{}); w.Code != http.StatusNoContent {
+	if w := e.login("alice", goodPW, a); w.Code != http.StatusNoContent {
 		t.Fatalf("after lock: %d", w.Code)
 	}
-	if a, _ := e.st.LocalAccountByUsername(ctx, "alice"); a.FailedLogins != 0 || a.LockedUntil != 0 {
-		t.Fatalf("not reset on success: %+v", a)
+	if entry().fails != 0 {
+		t.Fatal("not reset on success")
 	}
 	fail(4)
 	if lockedFor() > 0 {
 		t.Fatal("counter not reset")
+	}
+}
+
+func TestLockoutsBounded(t *testing.T) {
+	var lo lockouts
+	now := time.Unix(1e9, 0)
+	for i := range limitEntries + 1 {
+		lo.fail(fmt.Sprint(i), now.Add(time.Duration(i)*time.Millisecond))
+	}
+	if _, ok := lo.m["0"]; len(lo.m) != limitEntries || ok {
+		t.Fatalf("not bounded: %d entries, oldest kept %v", len(lo.m), ok)
+	}
+	for range lockAfter {
+		lo.fail("x", now)
+	}
+	lo.fail("y", now.Add(lockMax+time.Hour)) // purges every entry a day old and unlocked
+	if len(lo.m) != 1 {
+		t.Fatalf("not purged: %d entries", len(lo.m))
+	}
+}
+
+func TestLoginFailBudget(t *testing.T) {
+	e := newLocalEnv(t)
+	e.register(t, "alice")
+	e.local.FailBudget = NewLimiterN(3, time.Minute)
+	e.local.FailBudget.Now = func() time.Time { return e.now }
+	for range 3 { // from 3 different IPs
+		if w := e.login("alice", "wrong password", req{}); w.Code != 401 {
+			t.Fatalf("fail: %d", w.Code)
+		}
+	}
+	before := hashRuns.Load()
+	if w := e.login("alice", goodPW, req{}); w.Code != http.StatusTooManyRequests || errCode(w) != "rate_limited" || hashRuns.Load() != before {
+		t.Fatalf("budget spent: %d %s hashes=%d", w.Code, w.Body, hashRuns.Load()-before)
+	}
+	e.now = e.now.Add(time.Minute)
+	if w := e.login("alice", goodPW, req{}); w.Code != http.StatusNoContent {
+		t.Fatalf("after a minute: %d", w.Code)
+	}
+}
+
+func TestPasswordChangeOwnHashSlot(t *testing.T) {
+	e := newLocalEnv(t)
+	a := e.register(t, "alice")
+	hashWait = 20 * time.Millisecond
+	defer func() { hashWait = 2 * time.Second }()
+	hashSem <- struct{}{} // unauthenticated traffic holds both slots
+	hashSem <- struct{}{}
+	defer func() { <-hashSem; <-hashSem }()
+	if w := e.login("alice", goodPW, req{}); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("login with full slots: %d", w.Code)
+	}
+	if w := e.changePW(a, e.csrfOf(t, a), testOrigin, goodPW, "a brand new passphrase"); w.Code != http.StatusNoContent {
+		t.Fatalf("password change starved: %d %s", w.Code, w.Body)
 	}
 }
 
@@ -555,9 +619,7 @@ func TestLocalRateLimits(t *testing.T) {
 	// invite checks
 	ip = "10.7.7.7:1"
 	for i := range 11 {
-		r := httptest.NewRequest("GET", "/auth/local/invite?code=x", nil)
-		r.RemoteAddr = ip
-		w := e.serve(r)
+		w := e.post("/auth/local/invite", map[string]string{"code": "x"}, req{ip: ip})
 		if (i < 10 && w.Code != 404) || (i == 10 && w.Code != http.StatusTooManyRequests) {
 			t.Fatalf("invite check %d: %d", i, w.Code)
 		}
@@ -582,6 +644,9 @@ func TestLocalCSRFAndOrigin(t *testing.T) {
 		}
 		if w := e.post("/auth/local/register", reg(code, "mallory", "M", goodPW), o); w.Code != http.StatusForbidden {
 			t.Errorf("register %s: %d", name, w.Code)
+		}
+		if w := e.post("/auth/local/invite", map[string]string{"code": code}, o); w.Code != http.StatusForbidden {
+			t.Errorf("invite %s: %d", name, w.Code)
 		}
 	}
 	// the player pre-login cookie is not accepted here
@@ -707,5 +772,22 @@ func TestOIDCSubjectInLocalNamespaceRefused(t *testing.T) {
 	e.idp.claims = map[string]any{"sub": "local:00000000-0000-4000-8000-000000000000"}
 	if w := e.login(t, nil); w.Code != http.StatusBadRequest || cookie(w, UserCookie) != nil {
 		t.Fatalf("local: subject accepted: %d", w.Code)
+	}
+}
+
+func TestDisplayNameRules(t *testing.T) {
+	for _, bad := range []string{"evil\u202egnp", "zero\u200bwidth", "bom\ufeff", "tab\there"} {
+		if _, ok := CleanDisplayName(bad); ok {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	e := newLocalEnv(t)
+	e.register(t, "alice") // display name "Name alice"
+	_, code := e.invite(t, 7, nil)
+	if w := e.post("/auth/local/register", reg(code, "mallory", "  name ALICE ", goodPW), req{}); w.Code != http.StatusConflict || errCode(w) != "display_name_taken" {
+		t.Fatalf("duplicate display name: %d %s", w.Code, w.Body)
+	}
+	if w := e.post("/auth/local/register", reg(code, "mallory", "Mallory", goodPW), req{}); w.Code != http.StatusCreated {
+		t.Fatalf("distinct name: %d %s", w.Code, w.Body)
 	}
 }

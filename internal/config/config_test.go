@@ -150,16 +150,22 @@ func TestSpotifyOptional(t *testing.T) {
 func TestTokenKeyAndGain(t *testing.T) {
 	setRequired(t)
 	key := filepath.Join(t.TempDir(), "key")
-	os.WriteFile(key, []byte("k3y\n"), 0o600)
+	long := strings.Repeat("k", minTokenKey)
+	os.WriteFile(key, []byte(long+"\n"), 0o600)
 	t.Setenv("TEUBBY_TOKEN_KEY_FILE", key)
 	t.Setenv("TEUBBY_ND_DEFAULT_GAIN_DB", "-4.5")
-	if c, err := Load(); err != nil || c.TokenKey != "k3y" || c.NDDefaultGainDB != -4.5 {
+	if c, err := Load(); err != nil || c.TokenKey != long || c.TokenKeyIssue != "" || c.NDDefaultGainDB != -4.5 {
 		t.Fatalf("%q %v %v", c.TokenKey, c.NDDefaultGainDB, err)
 	}
 	t.Setenv("TEUBBY_TOKEN_KEY_FILE", key+".missing") // never a startup error
 	t.Setenv("TEUBBY_ND_DEFAULT_GAIN_DB", "")
-	if c, err := Load(); err != nil || c.TokenKey != "" || c.NDDefaultGainDB != -6 {
-		t.Fatalf("%q %v %v", c.TokenKey, c.NDDefaultGainDB, err)
+	if c, err := Load(); err != nil || c.TokenKey != "" || !strings.Contains(c.TokenKeyIssue, "missing") || c.NDDefaultGainDB != -6 {
+		t.Fatalf("%q %q %v %v", c.TokenKey, c.TokenKeyIssue, c.NDDefaultGainDB, err)
+	}
+	os.WriteFile(key, []byte(long[1:]+"\n"), 0o600) // one byte short
+	t.Setenv("TEUBBY_TOKEN_KEY_FILE", key)
+	if c, err := Load(); err != nil || c.TokenKey != "" || !strings.Contains(c.TokenKeyIssue, "shorter") || strings.Contains(c.TokenKeyIssue, long[1:]) {
+		t.Fatalf("%q %q %v", c.TokenKey, c.TokenKeyIssue, err)
 	}
 	for _, bad := range []string{"3", "-21", "loud"} {
 		t.Setenv("TEUBBY_ND_DEFAULT_GAIN_DB", bad)

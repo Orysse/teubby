@@ -213,7 +213,7 @@ func TestFoldersCRUDAndLimits(t *testing.T) {
 	if err := s.UpsertUser(ctx, User{Sub: "b", Name: "B"}, 1); err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{"", "   ", string(make([]rune, 41)), "a\x00b", "a\nb"} {
+	for _, bad := range []string{"", "   ", string(make([]rune, 41)), "a\x00b", "a\nb", "a\u202eb", "a\u200bb"} {
 		if _, err := s.CreateFolder(ctx, "a", bad, 20, 1); !errors.Is(err, ErrInvalidName) {
 			t.Errorf("%q: %v", bad, err)
 		}

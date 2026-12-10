@@ -313,7 +313,7 @@ func (sc *SpotifyConnect) accessToken(ctx context.Context, sub string) (tok stri
 	// oauth2 keeps the old refresh token when Spotify does not send a new one.
 	if t.RefreshToken != "" && t.RefreshToken != string(rt) {
 		enc := seal(sc.aead, []byte(t.RefreshToken), []byte(sub))
-		if err := st.ReplaceSpotifyRefresh(ctx, sub, link.RefreshEnc, enc, sc.Sessions.Now().Unix()); err != nil {
+		if err := st.ReplaceSpotifyRefresh(context.WithoutCancel(ctx), sub, link.RefreshEnc, enc, sc.Sessions.Now().Unix()); err != nil {
 			slog.Warn("spotify: store rotated refresh token", "sub", sub, "err", err)
 		}
 	}

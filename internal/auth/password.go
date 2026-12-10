@@ -34,8 +34,11 @@ var (
 	// hashParams are written into every new PHC string. Raise them freely:
 	// older hashes keep verifying and are rehashed at the next login.
 	hashParams = argonParams{Memory: 64 * 1024, Time: 3, Threads: 1}
-	// hashSem caps concurrent hashing at 2 x 64 MiB (the pod has 1 GiB, yt-dlp needs some).
-	hashSem  = make(chan struct{}, 2)
+	// hashSem caps unauthenticated hashing (login, register) at 2 x 64 MiB (the pod has 1 GiB, yt-dlp needs some).
+	hashSem = make(chan struct{}, 2)
+	// pwSem is 1 more slot kept for authenticated password changes, so
+	// unauthenticated login and register traffic cannot starve them.
+	pwSem    = make(chan struct{}, 1)
 	hashWait = 2 * time.Second
 	// hashRuns counts argon2 derivations (tests assert unknown users hash too).
 	hashRuns atomic.Int64
@@ -55,13 +58,13 @@ func derive(pw string, salt []byte, p argonParams, n uint32) []byte {
 	return argon2.IDKey([]byte(pw), salt, p.Time, p.Memory, p.Threads, n)
 }
 
-// acquire takes a hashing slot, waiting at most hashWait.
-func acquire(ctx context.Context) (func(), error) {
+// acquire takes a slot of sem, waiting at most hashWait.
+func acquire(ctx context.Context, sem chan struct{}) (func(), error) {
 	t := time.NewTimer(hashWait)
 	defer t.Stop()
 	select {
-	case hashSem <- struct{}{}:
-		return func() { <-hashSem }, nil
+	case sem <- struct{}{}:
+		return func() { <-sem }, nil
 	case <-t.C:
 		return nil, ErrHashBusy
 	case <-ctx.Done():
@@ -100,7 +103,11 @@ func parsePHC(s string) (argonParams, []byte, []byte, error) {
 
 // HashPassword returns a PHC string with the current parameters and a fresh salt.
 func HashPassword(ctx context.Context, pw string) (string, error) {
-	release, err := acquire(ctx)
+	return hashPassword(ctx, hashSem, pw)
+}
+
+func hashPassword(ctx context.Context, sem chan struct{}, pw string) (string, error) {
+	release, err := acquire(ctx, sem)
 	if err != nil {
 		return "", err
 	}
@@ -113,11 +120,15 @@ func HashPassword(ctx context.Context, pw string) (string, error) {
 // VerifyPassword checks pw against a PHC string in constant time. rehash is
 // true when the hash matched but was made with other parameters.
 func VerifyPassword(ctx context.Context, phc, pw string) (ok, rehash bool, err error) {
+	return verifyPassword(ctx, hashSem, phc, pw)
+}
+
+func verifyPassword(ctx context.Context, sem chan struct{}, phc, pw string) (ok, rehash bool, err error) {
 	p, salt, key, err := parsePHC(phc)
 	if err != nil {
 		return false, false, err
 	}
-	release, err := acquire(ctx)
+	release, err := acquire(ctx, sem)
 	if err != nil {
 		return false, false, err
 	}

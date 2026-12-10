@@ -457,11 +457,33 @@ func TestLimiterIPv6Prefix(t *testing.T) {
 
 func TestLimiterTableFull(t *testing.T) {
 	l := NewLimiter()
-	for i := 0; i < limitEntries; i++ {
-		l.Allow(netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)}).String())
+	now := time.Unix(1e9, 0)
+	l.Now = func() time.Time { return now }
+	// one /48 tries each of its 65,536 /64s: the block limit stops it
+	for i := range 1 << 16 {
+		l.Allow(fmt.Sprintf("2001:db8:7:%x::1", i))
 	}
-	if l.Allow("192.0.2.1") {
-		t.Fatal("full table must fail closed")
+	if l.Allow("2001:db8:7:abcd::2") {
+		t.Fatal("the /48 must be limited")
+	}
+	if !l.Allow("192.0.2.1") {
+		t.Fatal("an unrelated IPv4 must not be blocked")
+	}
+	// a full table evicts the stalest keys instead of refusing new ones
+	for i := range limitEntries {
+		now = now.Add(time.Millisecond)
+		l.Allow(fmt.Sprintf("10.%d.%d.1", i>>8, i&255))
+	}
+	if len(l.hits) > limitEntries || !l.Allow("198.51.100.1") {
+		t.Fatalf("full table: %d entries", len(l.hits))
+	}
+	for i := range blockMul * limitHits { // an IPv4 /24 is limited too
+		if !l.Allow(fmt.Sprintf("203.0.113.%d", i+1)) {
+			t.Fatalf("/24 hit %d refused", i)
+		}
+	}
+	if l.Allow("203.0.113.200") {
+		t.Fatal("the /24 must be limited")
 	}
 }
 

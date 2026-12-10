@@ -37,11 +37,11 @@ On the kiosk, open `https://<host>/player/login`, paste the token and submit. Th
 
 ## Local accounts (invite links)
 
-For people without an account on the OIDC provider. An admin creates an invite from the client page (`invite.create` over the WebSocket: 1 to 90 days, optional maximum number of uses, a note) and sends the `https://<host>/join?code=…` link. It is shown once; the server stores only its SHA-256. The guest picks a username, a display name and a password, and gets a normal user session. Admins list and revoke invites (`invite.list`, `invite.revoke`) and list and delete local accounts (`account.list`, `account.delete`). Deleting an account removes its sessions, queue, folders and Spotify link, and disconnects it.
+For people without an account on the OIDC provider. An admin creates an invite from the client page (`invite.create` over the WebSocket: 1 to 90 days, optional maximum number of uses, a note) and sends the `https://<host>/join#code=…` link (the code sits in the fragment, so it never reaches a server or its logs; the page checks it with `POST /auth/local/invite`). It is shown once; the server stores only its SHA-256. The guest picks a username, a display name and a password, and gets a normal user session. Admins list and revoke invites (`invite.list`, `invite.revoke`) and list and delete local accounts (`account.list`, `account.delete`). Deleting an account removes its sessions, queue, folders and Spotify link, and disconnects it.
 
 - **Never admin**: a `local:` account is never admin, whatever `TEUBBY_ADMINS` says.
 - **Passwords**: argon2id (m=64 MiB, t=3, p=1), at most 2 hashes at once; when both slots stay busy for more than 2 s the answer is 503 `busy`. Passwords are 10 to 128 characters, not the username, not a common password; there are no composition rules.
-- **Brute force**: per IP, 10 logins per minute and 5 registrations per hour. Per account, 5 wrong passwords lock it for 15 min, doubling up to 24 h. The answer never says whether the account is locked, unknown or the password is wrong; the logs do.
+- **Brute force**: per IP, 10 logins per minute and 5 registrations per hour (each IPv6 /48 or IPv4 /24 gets 5 times that), and 60 failed logins per minute across all IPs. Per username and source IP, 5 wrong passwords lock that source out for 15 min, doubling up to 24 h; the owner logging in from elsewhere is not affected. Display names must be unique (ignoring case). The answer never says whether the account is locked, unknown or the password is wrong; the logs do.
 - **Routing**: `/auth/local/*` is under `/auth/`, so it already goes to this service. The `/join` page belongs to teubby-front.
 - **Migration**: 006 adds the `invites` and `local_accounts` tables (`<db>.bak-5` is written first).
 
@@ -85,7 +85,7 @@ The room PC stays on NixOS:
 | `TEUBBY_NAVIDROME_PASSWORD_FILE` | empty | file containing that account's password |
 | `TEUBBY_SPOTIFY_CLIENT_ID` | empty | Spotify app client id for playlist imports (client credentials) |
 | `TEUBBY_SPOTIFY_CLIENT_SECRET_FILE` | empty | file containing the app secret. Spotify imports are enabled only with a client id **and** a non-empty readable file; otherwise the server starts anyway, logs `spotify import disabled` and answers `source_disabled` |
-| `TEUBBY_TOKEN_KEY_FILE` | empty | file containing a random secret (e.g. `openssl rand -base64 32`); the key that encrypts users' Spotify refresh tokens is its SHA-256 (AES-256-GCM). Spotify connect (private playlists) is enabled only with the Spotify app **and** a non-empty readable key file; otherwise the server starts anyway, logs `spotify connect disabled` and answers `source_disabled`. Changing the secret makes the stored tokens unreadable: those links are dropped and their users must reconnect |
+| `TEUBBY_TOKEN_KEY_FILE` | empty | file containing a random secret (e.g. `openssl rand -base64 32`); the key that encrypts users' Spotify refresh tokens is its SHA-256 (AES-256-GCM). Spotify connect (private playlists) is enabled only with the Spotify app **and** a readable key file of at least 32 bytes (trimmed); otherwise the server starts anyway, logs `spotify connect disabled` with the reason (not set, missing, unreadable, too short) and answers `source_disabled`. Changing the secret makes the stored tokens unreadable: those links are dropped and their users must reconnect |
 | `TEUBBY_ND_DEFAULT_GAIN_DB` | `-6` | player gain (dB, -20 to 0) of Navidrome songs without ReplayGain tags, see [Loudness](#loudness) |
 
 ## Playlist import

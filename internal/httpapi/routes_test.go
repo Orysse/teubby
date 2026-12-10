@@ -202,8 +202,14 @@ func TestLocalAccountRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w := get(h, "/auth/local/invite?code="+url.QueryEscape(code)); w.Code != 200 {
-		t.Fatalf("invite check: %d", w.Code)
+	ir := httptest.NewRequest("POST", "/auth/local/invite", strings.NewReader(`{"code":"`+code+`"}`))
+	ir.Header.Set("Origin", "https://teubby.example")
+	ir.Header.Set("X-CSRF-Token", body.CSRF)
+	ir.AddCookie(pre)
+	iw := httptest.NewRecorder()
+	h.ServeHTTP(iw, ir)
+	if iw.Code != 200 {
+		t.Fatalf("invite check: %d", iw.Code)
 	}
 	r := httptest.NewRequest("POST", "/auth/local/register", strings.NewReader(
 		`{"code":"`+code+`","username":"Zoe","display_name":"Zoé","password":"long enough passphrase"}`))

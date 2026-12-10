@@ -89,8 +89,9 @@ func TestInviteCommands(t *testing.T) {
 	paced(t, c, `{"v":1,"type":"invite.create","request_id":"c","max_uses":3,"note":" team "}`)
 	m := readType(t, c, "invite_created")
 	u, err := url.Parse(m["url"].(string))
-	code := u.Query().Get("code")
-	if err != nil || m["request_id"] != "c" || !strings.HasPrefix(m["url"].(string), origin+"/join?code=") || len(code) != 43 || m["max_uses"] != float64(3) {
+	q, _ := url.ParseQuery(u.Fragment)
+	code := q.Get("code")
+	if err != nil || m["request_id"] != "c" || !strings.HasPrefix(m["url"].(string), origin+"/join#code=") || len(code) != 43 || m["max_uses"] != float64(3) {
 		t.Fatalf("%v", m)
 	}
 	if exp := int64(m["expires_at"].(float64)); exp < time.Now().Add(7*24*time.Hour-time.Minute).Unix() || exp > time.Now().Add(7*24*time.Hour).Unix() {
