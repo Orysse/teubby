@@ -347,7 +347,7 @@ func TestRegisterConcurrentSingleUse(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			codes[i] = e.post("/auth/local/register", reg(code, fmt.Sprintf("racer%d", i), "R", goodPW), req{}).Code
+			codes[i] = e.post("/auth/local/register", reg(code, fmt.Sprintf("racer%d", i), fmt.Sprintf("R%d", i), goodPW), req{}).Code
 		}()
 	}
 	wg.Wait()
