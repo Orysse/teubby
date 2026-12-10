@@ -1,9 +1,9 @@
 // "Invitations" and "Comptes locaux" sections over the client WebSocket. Used by /admin (invite.*, account.*)
 // and by /r/<slug>/manage (room_invite.*, no accounts): `kind` is the command prefix.
-import { fill } from './ui.js';
+import { fill, FEATURE_DISABLED } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
-const ERRORS = { bad_request: 'Valeurs refusées par le serveur : vérifie la durée et le nombre d’utilisations.', forbidden: 'Action non autorisée.', room_not_found: 'Salle introuvable.' };
+const ERRORS = { feature_disabled: FEATURE_DISABLED, bad_request: 'Valeurs refusées par le serveur : vérifie la durée et le nombre d’utilisations.', forbidden: 'Action non autorisée.', room_not_found: 'Salle introuvable.' };
 
 // expires_at / created_at may be RFC 3339 or Unix seconds.
 export const when = (v, time) => {
@@ -12,13 +12,12 @@ export const when = (v, time) => {
 };
 const isPast = (v) => (typeof v === 'number' ? v * 1000 : Date.parse(v)) < Date.now();
 
-export function initInvites({ h, send, toast, confirmDialog, kind = 'invite', accounts = true }) {
+export function initInvites({ h, send, toast, confirmDialog, kind = 'invite', accounts = true, list = true }) {
   let listReq = null, accReq = null, createReq = null, seq = 0;
   const rid = () => 'i' + ++seq;
 
   function refresh() {
-    listReq = rid();
-    send({ type: `${kind}.list`, request_id: listReq });
+    if (list) { listReq = rid(); send({ type: `${kind}.list`, request_id: listReq }); }
     if (accounts) { accReq = rid(); send({ type: 'account.list', request_id: accReq }); }
   }
 

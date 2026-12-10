@@ -1,5 +1,6 @@
 // /join-room#code=…: join a room from an invite link. The code lives in the fragment, is removed from the address bar
 // at once and never goes into a URL: it travels in the body of POST /api/rooms/join.
+import { loadSession, features } from './ui.js';
 import { PENDING_KEY, joinRoom, roomUrl, rememberRoom } from './rooms.js';
 
 const $ = (id) => document.getElementById(id);
@@ -11,10 +12,14 @@ const invalid = () => { $('jr-status').hidden = true; $('jr-retry').hidden = tru
 async function run() {
   $('jr-retry').hidden = true;
   $('jr-status').textContent = 'Vérification du lien…'; $('jr-status').hidden = false;
+  const me = await loadSession({ anonymous: true }); // null: network or 5xx
+  const f = features(me);
+  if (!f.room_invites || f.rooms_mode === 'declarative') {
+    $('jr-status').hidden = true; $('jr-disabled').hidden = false;
+    return;
+  }
   if (!code) return invalid();
-  const res = await fetch('/api/session', { credentials: 'same-origin', cache: 'no-store' }).catch(() => null);
-  const me = res?.ok ? await res.json().catch(() => null) : null;
-  if (res?.status === 401 || (me && me.kind !== 'user')) { // log in first: the app at "/" finishes the join
+  if (me && me.kind !== 'user') { // log in first: the app at "/" finishes the join
     try { sessionStorage.setItem(PENDING_KEY, code); } catch { /* ignore */ }
     location.replace('/login');
     return;

@@ -14,8 +14,9 @@
 <main class="login">
   <p class="wordmark wordmark--lg">Teubby</p>
   <h1 class="login__title">Connexion</h1>
+  <p class="login__note login__note--error" id="login-denied" role="alert" hidden>Ton compte n'a pas accès à cette instance.</p>
   <a class="btn btn--primary login__sso" href="/auth/login">Se connecter avec Pocket-ID</a>
-  <p class="login__or"><span>ou avec un identifiant</span></p>
+  <p class="login__or" id="login-or"><span>ou avec un identifiant</span></p>
   <form class="login__form" id="login-form" novalidate>
     <label for="username">Identifiant</label>
     <input class="input" type="text" id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
@@ -24,7 +25,7 @@
     <p class="field-error" id="login-error" role="alert" hidden></p>
     <button class="btn btn--primary" type="submit">Se connecter</button>
   </form>
-  <p class="login__note">Tu as un lien d'invitation ? Il t'amène directement à la création de compte.</p>
+  <p class="login__note" id="login-note">Tu as un lien d'invitation ? Il t'amène directement à la création de compte.</p>
 </main>
 </body>
 </html>

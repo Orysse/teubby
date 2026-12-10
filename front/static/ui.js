@@ -47,12 +47,21 @@ export function confirmDialog(title, text, ok) {
   });
 }
 
+export const FEATURE_DISABLED = 'Fonction désactivée sur cette instance.';
+
+// Server feature flags from the session. A missing key (older back end, null session) means "enabled", rooms_mode "ui".
+export const features = (session) => ({ local_accounts: true, account_invites: true, room_invites: true, rooms_mode: 'ui', spotify: true, navidrome: true, ...session?.features });
+
 // GET /api/session. On 401 (or a player session) goes to /login and never resolves, so no WebSocket opens
 // while the browser navigates away. 503 or network error: resolves null, the WebSocket reports the problem.
-export async function loadSession() {
+// `anonymous` (/login, /join, /join-room): never redirects; a 401 resolves its body ({error, features}, or {}),
+// a player session resolves as is. Neither has kind "user".
+export async function loadSession({ anonymous = false } = {}) {
   const res = await fetch('/api/session', { credentials: 'same-origin', cache: 'no-store' }).catch(() => null);
-  const me = res?.ok ? await res.json().catch(() => null) : null;
+  const body = res && (res.ok || res.status === 401) ? await res.json().catch(() => null) : null;
+  const me = res?.ok ? body : null;
   if (res?.status === 401 || (me && me.kind !== 'user')) {
+    if (anonymous) return body ?? {};
     location.replace('/login');
     await new Promise(() => {});
   }

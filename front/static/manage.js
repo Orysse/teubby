@@ -1,17 +1,20 @@
 // /r/<slug>/manage: pause, queues, room invitations and members, over the room's /ws/client?room=<slug>.
 import { connect } from './ws.js';
-import { h, fill, plural, toast, confirmDialog, loadSession } from './ui.js';
+import { h, fill, plural, toast, confirmDialog, loadSession, features, FEATURE_DISABLED } from './ui.js';
 import { initInvites, when } from './invites.js';
 import { slugFromPath, roomUrl, roomGuard, ROLES } from './rooms.js';
 
 const $ = (id) => document.getElementById(id);
 const ERRORS = {
+  feature_disabled: FEATURE_DISABLED,
   forbidden: 'Réservé aux gestionnaires de la salle.', not_found: 'Introuvable : la liste a changé.', room_not_found: 'Cette salle n’existe plus.',
   busy: 'Le serveur est occupé. Réessaie dans un instant.', bad_request: 'Requête invalide.', internal_error: 'Erreur interne. Réessaie.',
 };
 
 const slug = slugFromPath();
-await loadSession(); // 401: goes to /login
+const feat = features(await loadSession()); // 401: goes to /login
+const declarative = feat.rooms_mode === 'declarative', roomInvites = feat.room_invites && !declarative;
+$('panel-invites').hidden = !roomInvites; $('members-note').hidden = !declarative;
 $('back-link').href = $('denied-back').href = slug ? roomUrl(slug) : '/';
 
 let state = null, conn = { state: 'connecting' }, fatalCode = null, allowed = false, memberReq = null, seq = 0;
@@ -43,7 +46,7 @@ function send(msg) {
   return true;
 }
 
-const invites = initInvites({ h, send, toast, confirmDialog, kind: 'room_invite', accounts: false });
+const invites = initInvites({ h, send, toast, confirmDialog, kind: 'room_invite', accounts: false, list: roomInvites });
 
 function listMembers() { memberReq = 'm' + ++seq; send({ type: 'member.list', request_id: memberReq }); }
 
@@ -93,7 +96,7 @@ function render() {
 
 // Managers cannot remove managers or admins; only an admin removes a manager; nobody removes themself here ("Quitter cette salle").
 let members = null;
-const canRemove = (m) => state && m.sub !== state.me.sub && (m.role === 'member' || (m.role === 'manager' && state.me.role === 'admin'));
+const canRemove = (m) => !declarative && state && m.sub !== state.me.sub && (m.role === 'member' || (m.role === 'manager' && state.me.role === 'admin'));
 function renderMembers(list) {
   members = list;
   $('members-meta').textContent = plural(list.length, 'membre', 'membres');

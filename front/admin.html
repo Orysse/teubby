@@ -33,9 +33,10 @@
 
   <div class="adminpage__body" id="admin-body" hidden>
    <div class="adminpage__col">
-    <section class="panel" aria-labelledby="h-rooms">
+    <section class="panel" id="panel-rooms" aria-labelledby="h-rooms">
       <header class="panel__head"><h2 id="h-rooms">Salles</h2><span class="panel__meta" id="rooms-meta"></span></header>
       <div class="inv">
+        <p class="inv__empty" id="rooms-note" hidden>Gérées par les groupes OIDC (configuration de l'instance)</p>
         <form class="inv__form" id="room-form" novalidate>
           <div class="inv__field"><label for="room-slug">Adresse (slug)</label><input class="input" id="room-slug" type="text" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="room-slug-hint"></div>
           <div class="inv__field inv__field--wide"><label for="room-new-name">Nom</label><input class="input" id="room-new-name" type="text" autocomplete="off" placeholder="Salle du 3e étage"></div>
@@ -51,7 +52,7 @@
 
    </div>
    <div class="adminpage__col">
-    <section class="panel" aria-labelledby="h-invites">
+    <section class="panel" id="panel-invites" aria-labelledby="h-invites">
       <header class="panel__head"><h2 id="h-invites">Invitations</h2></header>
       <div class="inv">
         <form class="inv__form" id="invite-form" novalidate>
@@ -73,7 +74,7 @@
       </div>
     </section>
 
-    <section class="panel" aria-labelledby="h-acc-list">
+    <section class="panel" id="panel-accounts" aria-labelledby="h-acc-list">
       <header class="panel__head"><h2 id="h-acc-list">Comptes locaux</h2></header>
       <div class="inv">
         <p class="inv__empty" id="acc-empty" hidden>Aucun compte local.</p>

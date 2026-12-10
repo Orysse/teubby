@@ -1,4 +1,5 @@
 import { prelogin, post, setError } from './local_auth.js';
+import { loadSession, features } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
 const form = $('join-form'), err = $('join-error'), btn = form.querySelector('button[type="submit"]');
@@ -39,6 +40,13 @@ async function check() {
   } else showInvalid();
 }
 $('join-retry').addEventListener('click', check);
+{
+  const f = features(await loadSession({ anonymous: true }));
+  if (!f.local_accounts || !f.account_invites) {
+    $('join-status').hidden = true; $('join-disabled').hidden = false;
+    await new Promise(() => {}); // nothing else to do on this page
+  }
+}
 await check();
 
 // --- 2. live hints ---

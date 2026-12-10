@@ -1,13 +1,13 @@
 // /admin: rooms, invitations and local accounts for global admins, over the lobby /ws/client (no room, no state).
 // Admin rights come from /api/session (is_admin); the server still checks every command.
 import { connect } from './ws.js';
-import { h, fill, plural, toast, confirmDialog, loadSession } from './ui.js';
+import { h, fill, plural, toast, confirmDialog, loadSession, features, FEATURE_DISABLED } from './ui.js';
 import { initInvites, when } from './invites.js';
 import { roomUrl, ROLES } from './rooms.js';
 
 const $ = (id) => document.getElementById(id);
 const ERRORS = {
-  forbidden: 'Réservé aux admins.', not_found: 'Introuvable : la liste a changé.', busy: 'Le serveur est occupé. Réessaie dans un instant.',
+  feature_disabled: FEATURE_DISABLED, forbidden: 'Réservé aux admins.', not_found: 'Introuvable : la liste a changé.', busy: 'Le serveur est occupé. Réessaie dans un instant.',
   bad_request: 'Requête invalide.', internal_error: 'Erreur interne. Réessaie.',
   room_not_found: 'Cette salle n’existe plus.', slug_taken: 'Cette adresse est déjà prise.',
   invalid_slug: 'Adresse invalide : 2 à 32 caractères, lettres minuscules, chiffres et tirets, sans tiret au début ni à la fin.',
@@ -20,6 +20,11 @@ if (!session?.is_admin) {
   $('admin-body').hidden = true; $('admin-status').hidden = true; $('denied').hidden = false; $('h-denied').focus();
   await new Promise(() => {}); // stop here: no socket for non-admins
 }
+
+const feat = features(session), declarative = feat.rooms_mode === 'declarative';
+$('panel-invites').hidden = !feat.account_invites;
+$('panel-accounts').hidden = !feat.local_accounts;
+$('room-form').hidden = declarative; $('rooms-note').hidden = !declarative; // declarative: rooms come from the OIDC groups, read-only
 
 let conn = { state: 'connecting' }, fatalCode = null, isAdmin = false, rooms = [], creating = null, seq = 0;
 const open = new Map();      // slug -> members[] | null: rooms whose "Membres" view is expanded
@@ -52,7 +57,7 @@ function send(msg) {
   return true;
 }
 
-const invites = initInvites({ h, send, toast, confirmDialog });
+const invites = initInvites({ h, send, toast, confirmDialog, accounts: feat.local_accounts, list: feat.account_invites });
 
 function becomeAdmin() {
   if (isAdmin) return;
@@ -91,7 +96,7 @@ function renderRooms() {
       h('div', { class: 'inv__main' },
         h('p', { class: 'inv__title' }, name, h('span', { class: 'inv__user', text: r.slug })),
         h('p', { class: 'inv__meta' }, h('a', { class: 'inv__link', href: roomUrl(r.slug), text: roomUrl(r.slug) }))),
-      h('div', { class: 'inv__acts' },
+      declarative ? null : h('div', { class: 'inv__acts' },
         h('button', {
           type: 'button', class: 'btn btn--small btn--quiet', text: 'Membres', 'data-focus': 'mem-' + r.slug, 'aria-expanded': String(expanded),
           'aria-controls': 'members-' + r.slug, 'aria-label': `Membres de ${name}`,

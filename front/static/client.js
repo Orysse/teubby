@@ -1,7 +1,7 @@
 import { connect } from './ws.js';
 import { srcTag } from './src.js';
 import { initAccount } from './account.js';
-import { h, fill, plural, toast, confirmDialog, loadSession } from './ui.js';
+import { h, fill, plural, toast, confirmDialog, loadSession, features, FEATURE_DISABLED } from './ui.js';
 import { slugFromPath, roomUrl, rememberRoom, renderRoomSelect, initRoomSelect, roomGuard } from './rooms.js';
 
 // "/" has no room: it sends you to one (home.js). Everything below is the room page /r/<slug>.
@@ -31,6 +31,7 @@ const ERRORS = {
   invalid_name: 'Le nom doit faire entre 1 et 40 caractères.',
   source_disabled: 'Navidrome n’est pas configuré.',
   nd_error: 'Navidrome ne répond pas. Réessaie.',
+  feature_disabled: FEATURE_DISABLED,
   playlist_unavailable: 'Playlist privée, éditoriale ou générée : import impossible.',
 };
 // Codes whose meaning differs for playlist.import (source_disabled is Navidrome elsewhere).
@@ -77,6 +78,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) chec
 
 // --- session: the back says which cookie we carry; the CSRF token serves the logout form and the password change ---
 const session = await loadSession();
+const feat = features(session);
 if (session) document.querySelector('.foot__logout input[name="csrf"]').value = session.csrf;
 
 // --- websocket ---
@@ -115,7 +117,7 @@ function send(msg) {
   return true;
 }
 
-initAccount({ toast, csrf: session?.csrf, local: session?.local === true });
+initAccount({ toast, csrf: session?.csrf, local: session?.local === true && feat.local_accounts });
 
 function onRooms(list) {
   if (!Array.isArray(list)) return;
@@ -162,7 +164,7 @@ let prevIds = new Set();
 // --- add area: one field, search on submit, or a pasted link ---
 const searchEmpty = () => Object.fromEntries(Object.keys(SOURCES).map((k) => [k, {}]));
 // tabs[src] = {req, timer, results: [{key, track}], error}; the caches are valid for `q` only.
-const search = { q: '', active: 'yt', ndOff: false, tabs: searchEmpty(), dead: new Set() };
+const search = { q: '', active: 'yt', ndOff: !feat.navidrome, tabs: searchEmpty(), dead: new Set() };
 const adding = new Map();   // track key -> {id, before, playId, timer}: queue.add by key in flight
 
 function showAddError(text) {
@@ -234,7 +236,7 @@ function onResults(m) {
 function searchFailed(src, code, text) {
   const t = search.tabs[src];
   clearTimeout(t.timer); t.req = null;
-  if (code === 'source_disabled') { // Navidrome not configured: hide its tab for the session
+  if (code === 'source_disabled' || code === 'feature_disabled') { // Navidrome not configured: hide its tab for the session
     search.ndOff = true; search.tabs[src] = {};
     if (search.active === src) { search.active = 'yt'; toast(text, 'warn'); if (search.q) runSearch('yt', search.q, false); }
   } else t.error = text;
@@ -883,7 +885,7 @@ const sp = { enabled: false, connected: false, name: '', open: false, req: null,
 function onSpotify(m) {
   const hadFocus = $('spotify').contains(document.activeElement);
   const was = sp.connected;
-  Object.assign(sp, { enabled: !!m.enabled, connected: !!m.enabled && !!m.connected, name: typeof m.name === 'string' ? m.name : '' });
+  Object.assign(sp, { enabled: feat.spotify && !!m.enabled, connected: feat.spotify && !!m.enabled && !!m.connected, name: typeof m.name === 'string' ? m.name : '' });
   if (!sp.connected) { clearTimeout(sp.timer); Object.assign(sp, { open: false, req: null, items: null, msg: '' }); }
   renderSpotify();
   // The control that had focus is gone (connect <-> disconnect): hand focus to its successor.
@@ -905,7 +907,7 @@ function onSpotifyPlaylists(m) {
 }
 function spotifyFailed(code, text, message) {
   clearTimeout(sp.timer); sp.req = null;
-  if (code === 'source_disabled') sp.enabled = false; // connect not configured on this server: hide the section
+  if (code === 'source_disabled' || code === 'feature_disabled') sp.enabled = false; // connect not configured on this server: hide the section
   else sp.msg = message || text;
   renderSpotify();
 }

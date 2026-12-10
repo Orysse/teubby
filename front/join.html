@@ -21,6 +21,10 @@
     <p class="login__note login__note--error" role="alert">Ce lien d'invitation n'est plus valable.</p>
     <p class="login__note"><a href="/login">Aller à la connexion</a></p>
   </div>
+  <div id="join-disabled" hidden>
+    <p class="login__note login__note--error" role="alert">La création de compte est désactivée sur cette instance.</p>
+    <p class="login__note"><a href="/login">Aller à la connexion</a></p>
+  </div>
   <form class="login__form" id="join-form" novalidate hidden>
     <label for="j-username">Identifiant</label>
     <input class="input" type="text" id="j-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required aria-describedby="j-username-hint">

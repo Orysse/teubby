@@ -17,6 +17,10 @@
   <h1 class="login__title">Rejoindre une salle</h1>
   <p class="login__note" id="jr-status" role="status">Vérification du lien…</p>
   <button class="btn btn--ghost" type="button" id="jr-retry" hidden>Réessayer</button>
+  <div id="jr-disabled" hidden>
+    <p class="login__note login__note--error" role="alert">Les invitations de salle sont désactivées sur cette instance.</p>
+    <p class="login__note"><a href="/">Aller à mes salles</a></p>
+  </div>
   <div id="jr-invalid" hidden>
     <p class="login__note login__note--error" role="alert">Ce lien n'est plus valable.</p>
     <p class="login__note"><a href="/">Aller à mes salles</a></p>

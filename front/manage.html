@@ -65,12 +65,13 @@
         <h2 id="h-members">Membres</h2>
         <span class="panel__head-end"><span class="panel__meta" id="members-meta"></span><button type="button" class="btn btn--small btn--quiet" id="members-refresh">Actualiser</button></span>
       </header>
+      <p class="hint" id="members-note" hidden>Membres gérés par les groupes OIDC</p>
       <p class="hint" id="members-empty" hidden>Aucun membre.</p>
       <ul class="inv__list" id="members" tabindex="-1" aria-labelledby="h-members"></ul>
     </section>
    </div>
    <div class="adminpage__col">
-    <section class="panel" aria-labelledby="h-invites">
+    <section class="panel" id="panel-invites" aria-labelledby="h-invites">
       <header class="panel__head"><h2 id="h-invites">Invitations de salle</h2></header>
       <div class="inv">
         <form class="inv__form" id="invite-form" novalidate>

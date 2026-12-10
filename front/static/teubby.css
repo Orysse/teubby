@@ -354,6 +354,7 @@ a.btn { text-decoration: none; }
 .login__or::before, .login__or::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
 .login__note { margin-top: 16px; font-size: 14px; color: var(--ink-muted); }
 .login__note--error { color: var(--danger); font-weight: 500; }
+.login__title + .login__note--error { margin: 0 0 16px; }
 .login__hint { margin: -4px 0 8px; font-size: 13px; color: var(--ink-muted); }
 .login .field-error { margin-top: 4px; }
 #join-retry { margin-top: 12px; }
@@ -365,6 +366,7 @@ a.btn { text-decoration: none; }
 .adminpage { max-width: 1120px; margin: 0 auto; padding: 24px 24px 48px; display: grid; gap: 16px; align-content: start; width: 100%; }
 .adminpage:focus { outline: none; }
 .adminpage .strips, .adminpage .hint { padding-left: 0; padding-right: 0; }
+.adminpage .panel > .hint { padding-left: 16px; padding-right: 16px; }
 .adminpage .strips:not(:empty) { padding-top: 0; }
 .adminpage__title { font: 700 28px/1.15 var(--display); letter-spacing: -.01em; }
 .adminpage__body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; align-items: start; }

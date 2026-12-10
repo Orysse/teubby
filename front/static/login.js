@@ -1,9 +1,17 @@
 import { prelogin, post, setError } from './local_auth.js';
+import { loadSession, features } from './ui.js';
 
 const form = document.getElementById('login-form');
 const err = document.getElementById('login-error');
 const btn = form.querySelector('button[type="submit"]');
-let csrf = await prelogin();
+const local = features(await loadSession({ anonymous: true })).local_accounts; // off: OIDC button only
+for (const e of [form, document.getElementById('login-or'), document.getElementById('login-note')]) e.hidden = !local;
+{ // the server redirects here after an OIDC login refused by group policy
+  const url = new URL(location.href);
+  if (url.searchParams.get('error') === 'access_denied') document.getElementById('login-denied').hidden = false;
+  if (url.searchParams.has('error')) { url.searchParams.delete('error'); history.replaceState(null, '', url); }
+}
+let csrf = local ? await prelogin() : null;
 
 const MESSAGES = {
   401: 'Identifiant ou mot de passe incorrect.',
