@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Teubby - gérer la salle</title>
+<link rel="preload" href="/static/fonts/Raleway-VF.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/fonts/SpaceGrotesk-VF.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/teubby.css">
+<script type="module" src="/static/manage.js"></script>
+</head>
+<body class="page-client page-admin">
+<a class="skip-link" href="#manage-main">Aller au contenu</a>
+
+<header class="topbar">
+  <div class="topbar__inner">
+    <div class="topbar__left"><span class="wordmark">Teubby</span></div>
+    <p class="topbar__user"><a class="topbar__link" id="back-link" href="/">← Retour à la salle</a></p>
+  </div>
+</header>
+
+<main class="adminpage" id="manage-main" tabindex="-1">
+  <h1 class="adminpage__title" id="manage-title">Gérer la salle</h1>
+  <div class="strips" id="strips"></div>
+  <p class="hint" id="manage-status" role="status">Connexion…</p>
+
+  <section class="denied" id="denied" aria-labelledby="h-denied" hidden>
+    <h2 id="h-denied" tabindex="-1">Réservé aux gestionnaires de la salle</h2>
+    <p>Ton compte n'a pas accès à cette page.</p>
+    <p><a id="denied-back" href="/">← Retour à la salle</a></p>
+  </section>
+
+  <div class="adminpage__body" id="manage-body" hidden>
+   <div class="adminpage__col">
+    <section class="panel" aria-labelledby="h-room">
+      <header class="panel__head"><h2 id="h-room">Salle</h2></header>
+      <dl class="kv">
+        <div class="kv__row">
+          <dt>Lecture</dt>
+          <dd id="room-paused"></dd>
+          <dd class="kv__act"><button type="button" class="btn btn--small btn--ghost" id="btn-pause"></button></dd>
+        </div>
+        <div class="kv__row">
+          <dt>Lecteur</dt>
+          <dd id="room-player"></dd>
+          <dd class="kv__act"></dd>
+        </div>
+        <div class="kv__row">
+          <dt>Morceau en cours</dt>
+          <dd id="room-now"></dd>
+          <dd class="kv__act"><button type="button" class="btn btn--small btn--ghost" id="btn-skip">Passer</button></dd>
+        </div>
+      </dl>
+    </section>
+
+    <section class="panel" aria-labelledby="h-files">
+      <header class="panel__head"><h2 id="h-files">Files</h2><span class="panel__meta" id="files-meta"></span></header>
+      <p class="hint" id="files-empty" hidden>Personne dans la rotation.</p>
+      <ol class="adminrot" id="files" tabindex="-1" aria-labelledby="h-files"></ol>
+    </section>
+
+    <section class="panel" aria-labelledby="h-members">
+      <header class="panel__head">
+        <h2 id="h-members">Membres</h2>
+        <span class="panel__head-end"><span class="panel__meta" id="members-meta"></span><button type="button" class="btn btn--small btn--quiet" id="members-refresh">Actualiser</button></span>
+      </header>
+      <p class="hint" id="members-note" hidden>Membres gérés par les groupes OIDC</p>
+      <p class="hint" id="members-empty" hidden>Aucun membre.</p>
+      <ul class="inv__list" id="members" tabindex="-1" aria-labelledby="h-members"></ul>
+    </section>
+   </div>
+   <div class="adminpage__col">
+    <section class="panel" id="panel-invites" aria-labelledby="h-invites">
+      <header class="panel__head"><h2 id="h-invites">Invitations de salle</h2></header>
+      <div class="inv">
+        <form class="inv__form" id="invite-form" novalidate>
+          <div class="inv__field"><label for="inv-days">Validité (jours)</label><input class="input" id="inv-days" type="number" inputmode="numeric" min="1" step="1" value="7" required></div>
+          <div class="inv__field"><label for="inv-max">Utilisations max.</label><input class="input" id="inv-max" type="number" inputmode="numeric" min="1" step="1" placeholder="Illimité"></div>
+          <div class="inv__field inv__field--wide"><label for="inv-note">Note</label><input class="input" id="inv-note" type="text" maxlength="60" autocomplete="off" placeholder="Pour qui ?"></div>
+          <button class="btn btn--primary" id="inv-create" type="submit">Créer un lien</button>
+          <p class="field-error" id="inv-error" role="alert" hidden></p>
+        </form>
+        <div class="inv__new" id="inv-new" hidden>
+          <label for="inv-url">Lien d'invitation</label>
+          <div class="inv__urlrow"><input class="input" id="inv-url" type="text" readonly><button type="button" class="btn btn--ghost" id="inv-copy">Copier</button></div>
+          <p class="inv__warn">Ce lien ne sera plus affiché.</p>
+        </div>
+        <h3 class="inv__h" id="h-inv-list">Liens d'invitation</h3>
+        <p class="inv__empty" id="inv-empty" hidden>Aucun lien.</p>
+        <ul class="inv__list" id="inv-list" tabindex="-1" aria-labelledby="h-inv-list"></ul>
+      </div>
+    </section>
+   </div>
+  </div>
+</main>
+
+<main class="adminpage" id="gone" hidden>
+  <section class="denied" id="gone-box" aria-labelledby="gone-title">
+    <h2 id="gone-title" tabindex="-1"></h2>
+    <p id="gone-text"></p>
+    <p class="field-error" id="gone-note" role="alert" hidden></p>
+    <ul class="roomlist" id="gone-links" aria-label="Tes salles"></ul>
+    <p id="gone-more" hidden></p>
+  </section>
+</main>
+
+<div class="toasts" id="toasts" role="status" aria-live="polite" aria-atomic="false"></div>
+
+<dialog class="dialog" id="confirm" aria-labelledby="confirm-title">
+  <form method="dialog">
+    <h2 id="confirm-title"></h2>
+    <p id="confirm-text"></p>
+    <div class="dialog__actions">
+      <button type="submit" class="btn btn--ghost" value="cancel">Annuler</button>
+      <button type="submit" class="btn btn--danger-solid" id="confirm-ok" value="ok"></button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

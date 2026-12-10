@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="referrer" content="no-referrer">
+<title>Teubby - créer un compte</title>
+<link rel="preload" href="/static/fonts/Raleway-VF.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/fonts/SpaceGrotesk-VF.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/teubby.css">
+<script type="module" src="/static/join.js"></script>
+</head>
+<body class="page-login">
+<main class="login">
+  <p class="wordmark wordmark--lg">Teubby</p>
+  <h1 class="login__title">Créer un compte</h1>
+  <p class="login__note" id="join-status" role="status">Vérification du lien…</p>
+  <button class="btn btn--ghost" type="button" id="join-retry" hidden>Réessayer</button>
+  <div id="join-invalid" hidden>
+    <p class="login__note login__note--error" role="alert">Ce lien d'invitation n'est plus valable.</p>
+    <p class="login__note"><a href="/login">Aller à la connexion</a></p>
+  </div>
+  <div id="join-disabled" hidden>
+    <p class="login__note login__note--error" role="alert">La création de compte est désactivée sur cette instance.</p>
+    <p class="login__note"><a href="/login">Aller à la connexion</a></p>
+  </div>
+  <form class="login__form" id="join-form" novalidate hidden>
+    <label for="j-username">Identifiant</label>
+    <input class="input" type="text" id="j-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required aria-describedby="j-username-hint">
+    <p class="login__hint" id="j-username-hint">3 à 32 caractères : lettres minuscules, chiffres, . _ -</p>
+    <label for="j-display">Nom affiché</label>
+    <input class="input" type="text" id="j-display" name="display_name" autocomplete="name" required aria-describedby="j-display-hint">
+    <p class="login__hint" id="j-display-hint">Ce que les autres voient dans la rotation.</p>
+    <label for="j-password">Mot de passe</label>
+    <input class="input" type="password" id="j-password" name="password" autocomplete="new-password" required aria-describedby="j-password-hint">
+    <p class="login__hint" id="j-password-hint">10 caractères minimum.</p>
+    <label for="j-confirm">Confirmer le mot de passe</label>
+    <input class="input" type="password" id="j-confirm" name="confirm" autocomplete="new-password" required>
+    <p class="field-error" id="join-error" role="alert" hidden></p>
+    <button class="btn btn--primary" type="submit">Créer mon compte</button>
+  </form>
+</main>
+</body>
+</html>

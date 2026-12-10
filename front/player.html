@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Teubby - lecteur</title>
+<link rel="preload" href="/static/fonts/SpaceGrotesk-VF.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/fonts/Raleway-VF.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/teubby.css">
+<script type="module" src="/static/player.js"></script>
+</head>
+<body class="page-player">
+<div class="kiosk">
+  <div class="kiosk__stage" id="stage"></div>
+
+  <div class="kiosk__idle" id="idle">
+    <p class="kiosk__word">Teubby</p>
+    <p class="kiosk__msg" id="idle-msg">En attente d'un morceau</p>
+    <button class="kiosk__start" id="idle-start" type="button" hidden>Activer le son</button>
+    <a class="kiosk__link" id="idle-link" href="/player/login" hidden>Reconnecter le lecteur</a>
+  </div>
+
+  <footer class="kiosk__bar" id="bar" hidden>
+    <div class="kiosk__progress" id="bar-progress"><div class="kiosk__progress-fill" id="bar-fill"></div></div>
+    <p class="kiosk__title" id="bar-title"></p>
+    <p class="kiosk__next" id="bar-next" hidden></p>
+  </footer>
+</div>
+</body>
+</html>

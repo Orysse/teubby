@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Teubby - administration</title>
+<link rel="preload" href="/static/fonts/Raleway-VF.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/fonts/SpaceGrotesk-VF.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/teubby.css">
+<script type="module" src="/static/admin.js"></script>
+</head>
+<body class="page-client page-admin">
+<a class="skip-link" href="#admin-main">Aller au contenu</a>
+
+<header class="topbar">
+  <div class="topbar__inner">
+    <div class="topbar__left"><span class="wordmark">Teubby</span></div>
+    <p class="topbar__user"><a class="topbar__link" href="/">← Retour aux salles</a></p>
+  </div>
+</header>
+
+<main class="adminpage" id="admin-main" tabindex="-1">
+  <h1 class="adminpage__title">Administration</h1>
+  <div class="strips" id="strips"></div>
+  <p class="hint" id="admin-status" role="status">Connexion…</p>
+
+  <section class="denied" id="denied" aria-labelledby="h-denied" hidden>
+    <h2 id="h-denied" tabindex="-1">Réservé aux admins</h2>
+    <p>Ton compte n'a pas accès à cette page.</p>
+    <p><a href="/">← Retour aux salles</a></p>
+  </section>
+
+  <div class="adminpage__body" id="admin-body" hidden>
+   <div class="adminpage__col">
+    <section class="panel" id="panel-rooms" aria-labelledby="h-rooms">
+      <header class="panel__head"><h2 id="h-rooms">Salles</h2><span class="panel__meta" id="rooms-meta"></span></header>
+      <div class="inv">
+        <p class="inv__empty" id="rooms-note" hidden>Gérées par les groupes OIDC (configuration de l'instance)</p>
+        <form class="inv__form" id="room-form" novalidate>
+          <div class="inv__field"><label for="room-slug">Adresse (slug)</label><input class="input" id="room-slug" type="text" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="room-slug-hint"></div>
+          <div class="inv__field inv__field--wide"><label for="room-new-name">Nom</label><input class="input" id="room-new-name" type="text" autocomplete="off" placeholder="Salle du 3e étage"></div>
+          <p class="login__hint inv__hint" id="room-slug-hint">2 à 32 caractères : lettres minuscules, chiffres, tirets (pas au début ni à la fin).</p>
+          <button class="btn btn--primary" id="room-create" type="submit">Créer la salle</button>
+          <p class="field-error" id="room-error" role="alert" hidden></p>
+        </form>
+        <h3 class="inv__h" id="h-room-list">Toutes les salles</h3>
+        <p class="inv__empty" id="rooms-empty" hidden>Aucune salle.</p>
+        <ul class="inv__list" id="room-list" tabindex="-1" aria-labelledby="h-room-list"></ul>
+      </div>
+    </section>
+
+   </div>
+   <div class="adminpage__col">
+    <section class="panel" id="panel-invites" aria-labelledby="h-invites">
+      <header class="panel__head"><h2 id="h-invites">Invitations</h2></header>
+      <div class="inv">
+        <form class="inv__form" id="invite-form" novalidate>
+          <div class="inv__field"><label for="inv-days">Validité (jours)</label><input class="input" id="inv-days" type="number" inputmode="numeric" min="1" step="1" value="7" required></div>
+          <div class="inv__field"><label for="inv-max">Utilisations max.</label><input class="input" id="inv-max" type="number" inputmode="numeric" min="1" step="1" placeholder="Illimité"></div>
+          <div class="inv__field inv__field--wide"><label for="inv-room">Salle (optionnel)</label><select class="input" id="inv-room"><option value="">Aucune salle</option></select></div>
+          <div class="inv__field inv__field--wide"><label for="inv-note">Note</label><input class="input" id="inv-note" type="text" maxlength="60" autocomplete="off" placeholder="Pour qui ?"></div>
+          <button class="btn btn--primary" id="inv-create" type="submit">Créer un lien</button>
+          <p class="field-error" id="inv-error" role="alert" hidden></p>
+        </form>
+        <div class="inv__new" id="inv-new" hidden>
+          <label for="inv-url">Lien d'invitation</label>
+          <div class="inv__urlrow"><input class="input" id="inv-url" type="text" readonly><button type="button" class="btn btn--ghost" id="inv-copy">Copier</button></div>
+          <p class="inv__warn">Ce lien ne sera plus affiché.</p>
+        </div>
+        <h3 class="inv__h" id="h-inv-list">Liens d'invitation</h3>
+        <p class="inv__empty" id="inv-empty" hidden>Aucun lien.</p>
+        <ul class="inv__list" id="inv-list" tabindex="-1" aria-labelledby="h-inv-list"></ul>
+      </div>
+    </section>
+
+    <section class="panel" id="panel-accounts" aria-labelledby="h-acc-list">
+      <header class="panel__head"><h2 id="h-acc-list">Comptes locaux</h2></header>
+      <div class="inv">
+        <p class="inv__empty" id="acc-empty" hidden>Aucun compte local.</p>
+        <ul class="inv__list" id="acc-list" tabindex="-1" aria-labelledby="h-acc-list"></ul>
+      </div>
+    </section>
+   </div>
+  </div>
+</main>
+
+<div class="toasts" id="toasts" role="status" aria-live="polite" aria-atomic="false"></div>
+
+<dialog class="dialog" id="name-dialog" aria-labelledby="name-title">
+  <form method="dialog" id="name-form">
+    <h2 id="name-title"></h2>
+    <label class="dialog__label" for="name-input">Nom de la salle</label>
+    <input class="input" id="name-input" autocomplete="off" spellcheck="false">
+    <div class="dialog__actions">
+      <button type="submit" class="btn btn--ghost" value="cancel" formnovalidate>Annuler</button>
+      <button type="submit" class="btn btn--primary" value="ok">Renommer</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="dialog" id="confirm" aria-labelledby="confirm-title">
+  <form method="dialog">
+    <h2 id="confirm-title"></h2>
+    <p id="confirm-text"></p>
+    <div class="dialog__actions">
+      <button type="submit" class="btn btn--ghost" value="cancel">Annuler</button>
+      <button type="submit" class="btn btn--danger-solid" id="confirm-ok" value="ok"></button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

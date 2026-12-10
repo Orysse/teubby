@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Teubby</title>
+<link rel="preload" href="/static/fonts/Raleway-VF.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/fonts/SpaceGrotesk-VF.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/teubby.css">
+<script type="module" src="/static/client.js"></script>
+</head>
+<body class="page-client">
+<a class="skip-link" href="#add-q">Aller à l'ajout d'un morceau</a>
+
+<header class="topbar">
+  <div class="topbar__inner">
+    <div class="topbar__left">
+      <span class="wordmark">Teubby</span>
+      <details class="roomsel" id="roomsel" hidden>
+        <summary class="roomsel__btn"><span class="sr-only">Salle actuelle : </span><span id="room-name"></span></summary>
+        <div class="roomsel__menu">
+          <p class="menu__title" id="roomsel-title">Changer de salle</p>
+          <ul id="room-list" aria-labelledby="roomsel-title"></ul>
+        </div>
+      </details>
+    </div>
+    <p class="topbar__user"><span id="me-name"></span> <span id="me-admin" class="badge" hidden>admin</span> <a class="topbar__link" id="manage-link" href="#" hidden>Gérer la salle</a> <a class="topbar__link" id="admin-link" href="/admin" hidden>Admin</a></p>
+  </div>
+</header>
+
+<main>
+  <section class="onair" aria-label="À l'antenne">
+    <div class="onair__inner">
+      <div class="onair__text" id="onair-text">
+        <h1 class="onair__title" id="onair-title">Connexion…</h1>
+        <p class="onair__meta" id="onair-meta" hidden>
+          <span id="onair-uploader"></span>
+          <span>ajouté par <strong id="onair-owner"></strong></span>
+        </p>
+      </div>
+      <div class="onair__actions" id="onair-actions" hidden>
+        <button type="button" class="btn btn--on-blue" id="btn-skip" hidden>Passer</button>
+        <button type="button" class="btn btn--on-blue-outline" id="btn-save-now" aria-haspopup="menu">Ranger</button>
+        <div class="vote" id="vote" hidden>
+          <button type="button" class="btn btn--on-blue" id="btn-vote" aria-describedby="vote-voters vote-hint"></button>
+          <span class="vote__count" id="vote-count"></span>
+          <span class="vote__hint" id="vote-hint" hidden>Ajoute un morceau pour pouvoir voter</span>
+          <span class="vote__voters" id="vote-voters" role="tooltip"></span>
+        </div>
+      </div>
+      <div class="progress" id="progress-wrap" hidden>
+        <div class="progress__bar" id="progress" role="progressbar" aria-label="Progression du morceau" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div class="progress__fill" id="progress-fill"></div>
+        </div>
+        <div class="progress__times"><span id="t-elapsed">0:00</span><span id="t-total">0:00</span></div>
+      </div>
+    </div>
+  </section>
+
+  <div class="strips" id="strips"></div>
+
+  <div class="layout">
+    <div class="col col--side">
+      <section class="panel panel--rotation" aria-labelledby="h-rotation">
+        <header class="panel__head"><h2 id="h-rotation">À venir</h2><span class="panel__meta" id="rotation-meta"></span></header>
+        <p class="hint" id="rotation-hint" hidden></p>
+        <ol class="rotation" id="rotation"></ol>
+      </section>
+      <section class="panel panel--mirror" id="mirror" aria-labelledby="h-mirror" hidden>
+        <header class="panel__head"><h2 id="h-mirror">Miroir muet</h2></header>
+        <div class="mirror__frame" id="mirror-frame"></div>
+      </section>
+    </div>
+
+    <div class="col col--main">
+      <section class="panel panel--add" aria-labelledby="h-add">
+        <header class="panel__head"><h2 id="h-add">Ajouter un morceau</h2></header>
+        <form class="add" id="add-form" role="search" novalidate>
+          <label class="sr-only" for="add-q">Titre, artiste ou lien YouTube / SoundCloud</label>
+          <input class="input" id="add-q" name="q" type="text" enterkeyhint="search" autocomplete="off" spellcheck="false" placeholder="Cherche un titre ou colle un lien" aria-describedby="add-error">
+          <button class="btn btn--primary" id="add-btn" type="submit">Chercher</button>
+          <p class="field-error" id="add-error" role="alert" hidden></p>
+        </form>
+        <div class="choice" id="add-choice" role="group" aria-labelledby="add-choice-text" hidden>
+          <p id="add-choice-text"></p>
+          <div class="choice__acts" id="add-choice-acts"></div>
+        </div>
+        <div class="tabs" id="search-tabs" role="tablist" aria-label="Source de la recherche">
+          <button type="button" class="tab" role="tab" id="tab-yt" data-source="yt" aria-selected="true" aria-controls="search-panel" tabindex="0"><span>YouTube</span><span class="tab__busy" aria-hidden="true">…</span></button>
+          <button type="button" class="tab" role="tab" id="tab-sc" data-source="sc" aria-selected="false" aria-controls="search-panel" tabindex="-1"><span>SoundCloud</span><span class="tab__busy" aria-hidden="true">…</span></button>
+          <button type="button" class="tab" role="tab" id="tab-nd" data-source="nd" aria-selected="false" aria-controls="search-panel" tabindex="-1"><span>Navidrome</span><span class="tab__busy" aria-hidden="true">…</span></button>
+        </div>
+        <div class="results-panel" id="search-panel" role="tabpanel" aria-labelledby="tab-yt" aria-busy="false">
+          <p class="hint" id="search-status" role="status"></p>
+          <ul class="queue queue--folder results" id="results"></ul>
+        </div>
+      </section>
+
+      <section class="panel panel--queue" aria-labelledby="h-queue">
+        <header class="panel__head"><h2 id="h-queue">Ma file</h2><span class="panel__meta" id="queue-meta"></span></header>
+        <p class="hint" id="queue-empty">Rien en attente. Cherche un morceau ou colle un lien ci-dessus pour entrer dans la rotation.</p>
+        <ul class="queue" id="queue"></ul>
+      </section>
+
+      <section class="panel panel--folders" aria-labelledby="h-folders">
+        <header class="panel__head">
+          <h2 id="h-folders">Mes dossiers</h2>
+          <span class="panel__head-end"><span class="panel__meta" id="folders-meta"></span><button type="button" class="btn btn--small btn--quiet" id="folder-new">Nouveau dossier</button></span>
+        </header>
+        <form class="add import" id="import-form" novalidate>
+          <label class="sr-only" for="import-url">Lien de la playlist à importer</label>
+          <input class="input" id="import-url" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Colle le lien d’une playlist" aria-describedby="import-hint import-error">
+          <button class="btn btn--primary" id="import-btn" type="submit">Importer une playlist</button>
+          <p class="import__hint" id="import-hint">YouTube, Deezer ou Spotify (playlists publiques). Quelques minutes pour les longues.</p>
+          <p class="field-error" id="import-error" role="alert" hidden></p>
+        </form>
+        <div class="spotify" id="spotify" hidden>
+          <div class="spotify__bar">
+            <a class="btn btn--small btn--ghost" id="spotify-login" href="/auth/spotify/login" hidden>Connecter Spotify</a>
+            <p class="spotify__hint" id="spotify-hint" hidden>pour importer tes playlists privées</p>
+            <p class="spotify__who" id="spotify-who" hidden></p>
+            <button type="button" class="btn btn--small btn--quiet" id="spotify-list" aria-expanded="false" aria-controls="spotify-playlists" hidden>Mes playlists Spotify</button>
+            <button type="button" class="btn btn--small btn--quiet btn--danger" id="spotify-out" hidden>Déconnecter</button>
+          </div>
+          <p class="hint spotify__msg" id="spotify-msg" role="status" hidden></p>
+          <ul class="splaylists" id="spotify-playlists" aria-label="Mes playlists Spotify" hidden></ul>
+        </div>
+        <ul class="imports" id="imports" aria-label="Imports en cours"></ul>
+        <p class="hint" id="folders-empty" hidden>Aucun dossier. Crée-en un pour ranger des morceaux pour plus tard.</p>
+        <ul class="folders" id="folders"></ul>
+      </section>
+    </div>
+  </div>
+</main>
+
+<main class="adminpage" id="gone" hidden>
+  <section class="denied" id="gone-box" aria-labelledby="gone-title">
+    <h2 id="gone-title" tabindex="-1"></h2>
+    <p id="gone-text"></p>
+    <p class="field-error" id="gone-note" role="alert" hidden></p>
+    <ul class="roomlist" id="gone-links" aria-label="Tes salles"></ul>
+    <p id="gone-more" hidden><a href="/admin">Administration</a></p>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="foot__inner">
+    <button type="button" class="btn btn--ghost" id="btn-mirror" aria-pressed="false">Miroir muet : désactivé</button>
+    <button type="button" class="btn btn--ghost btn--danger" id="btn-leave" hidden>Je pars</button>
+    <button type="button" class="btn btn--ghost btn--danger" id="btn-room-leave" hidden>Quitter cette salle</button>
+    <button type="button" class="btn btn--ghost" id="btn-password" hidden>Changer le mot de passe</button>
+    <form method="post" action="/auth/logout" class="foot__logout">
+      <input type="hidden" name="csrf" value="">
+      <button type="submit" class="btn btn--ghost">Se déconnecter</button>
+    </form>
+  </div>
+</footer>
+
+<div class="toasts" id="toasts" role="status" aria-live="polite" aria-atomic="false"></div>
+
+<div class="menu" id="save-menu" popover role="menu" aria-label="Ranger dans un dossier"></div>
+
+<dialog class="dialog" id="name-dialog" aria-labelledby="name-title">
+  <form method="dialog" id="name-form">
+    <h2 id="name-title"></h2>
+    <label class="dialog__label" for="name-input">Nom du dossier (1 à 40 caractères)</label>
+    <input class="input" id="name-input" maxlength="40" autocomplete="off" spellcheck="false" aria-describedby="name-error">
+    <p class="field-error" id="name-error" role="alert" hidden></p>
+    <div class="dialog__actions">
+      <button type="submit" class="btn btn--ghost" value="cancel" formnovalidate>Annuler</button>
+      <button type="submit" class="btn btn--primary" id="name-ok" value="ok"></button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="dialog" id="pw-dialog" aria-labelledby="pw-title">
+  <form id="pw-form" novalidate>
+    <h2 id="pw-title">Changer le mot de passe</h2>
+    <label class="dialog__label" for="pw-current">Mot de passe actuel</label>
+    <input class="input" type="password" id="pw-current" autocomplete="current-password" required>
+    <label class="dialog__label" for="pw-new">Nouveau mot de passe</label>
+    <input class="input" type="password" id="pw-new" autocomplete="new-password" required aria-describedby="pw-hint">
+    <p id="pw-hint">10 caractères minimum.</p>
+    <label class="dialog__label" for="pw-confirm">Confirmer le nouveau mot de passe</label>
+    <input class="input" type="password" id="pw-confirm" autocomplete="new-password" required>
+    <p class="field-error" id="pw-error" role="alert" hidden></p>
+    <div class="dialog__actions">
+      <button type="button" class="btn btn--ghost" id="pw-cancel">Annuler</button>
+      <button type="submit" class="btn btn--primary" id="pw-ok">Changer</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="dialog" id="confirm" aria-labelledby="confirm-title">
+  <form method="dialog">
+    <h2 id="confirm-title"></h2>
+    <p id="confirm-text"></p>
+    <div class="dialog__actions">
+      <button type="submit" class="btn btn--ghost" value="cancel">Annuler</button>
+      <button type="submit" class="btn btn--danger-solid" id="confirm-ok" value="ok"></button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>
