@@ -301,6 +301,10 @@ func (h *Hub) readLoop(ctx context.Context, c *conn) {
 func (h *Hub) handleClient(ctx context.Context, c *conn, msg any, reqID string) {
 	sub, isAdmin := c.user.Sub, auth.IsAdmin(h.Cfg, c.user) // recomputed from config for every command
 	forbidden := func() { h.sendError(c, reqID, room.ErrForbidden) }
+	if h.featureOff(msg, c.roomID) {
+		h.sendError(c, reqID, ErrFeatureDisabled)
+		return
+	}
 	switch m := msg.(type) {
 	case *Search:
 		h.search(ctx, c, m)
@@ -544,6 +548,7 @@ var errorCodes = []struct {
 }{
 	{ErrVersion, "incompatible_version", "version du protocole incompatible, rechargement"},
 	{ErrBadMessage, "bad_request", "message invalide"},
+	{ErrFeatureDisabled, "feature_disabled", "fonction désactivée sur ce serveur"},
 	{track.ErrShortLink, "invalid_url", "liens courts Deezer non pris en charge : ouvre le lien et copie l'adresse complète (deezer.com/…/playlist/…)"},
 	{track.ErrInvalidPlaylistURL, "invalid_url", "lien de playlist non pris en charge (YouTube, Deezer ou Spotify)"},
 	{track.ErrPlaylistUnavailable, "playlist_unavailable", "playlist introuvable, privée ou vide (les playlists éditoriales Spotify ne sont pas accessibles)"},

@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
 
+	"teubby/internal/config"
 	"teubby/internal/store"
 )
 
@@ -23,7 +25,12 @@ type OIDC struct {
 	oauth    oauth2.Config
 	verifier *oidc.IDTokenVerifier
 	sessions *Sessions
+	// OnLogin runs after the user row is written and before the session is
+	// issued (declarative rooms sync); an error fails the login.
+	OnLogin func(ctx context.Context, sub string, groups []string) error
 }
+
+var errAccessDenied = errors.New("not in any access group")
 
 // NewOIDC runs discovery; an unreachable issuer fails startup.
 func NewOIDC(ctx context.Context, sessions *Sessions) (*OIDC, error) {
@@ -33,7 +40,7 @@ func NewOIDC(ctx context.Context, sessions *Sessions) (*OIDC, error) {
 		return nil, err
 	}
 	scopes := []string{oidc.ScopeOpenID, "profile", "email"}
-	if cfg.AdminGroup != "" {
+	if p := cfg.Policy; cfg.AdminGroup != "" || len(p.AdminGroups) > 0 || len(p.AccessGroups) > 0 || p.Declarative {
 		scopes = append(scopes, "groups")
 	}
 	return &OIDC{
@@ -56,7 +63,10 @@ func (o *OIDC) Login(w http.ResponseWriter, r *http.Request) {
 
 // Callback handles GET /auth/callback. Errors get a generic 400; the cause is only logged.
 func (o *OIDC) Callback(w http.ResponseWriter, r *http.Request) {
-	if err := o.callback(w, r); err != nil {
+	if err := o.callback(w, r); errors.Is(err, errAccessDenied) {
+		http.SetCookie(w, &http.Cookie{Name: oidcCookie, Value: "", Path: "/auth", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
+		http.Redirect(w, r, "/login?error=access_denied", http.StatusFound)
+	} else if err != nil {
 		slog.Warn("oidc callback failed", "err", err)
 		http.Error(w, "login failed", http.StatusBadRequest)
 	}
@@ -99,17 +109,27 @@ func (o *OIDC) callback(w http.ResponseWriter, r *http.Request) error {
 		return errors.New("oidc subject in the local: namespace") // would log in as a local account
 	}
 	var claims struct {
-		Name              string   `json:"name"`
-		PreferredUsername string   `json:"preferred_username"`
-		Email             string   `json:"email"`
-		EmailVerified     any      `json:"email_verified"`
-		Groups            []string `json:"groups"`
+		Name              string `json:"name"`
+		PreferredUsername string `json:"preferred_username"`
+		Email             string `json:"email"`
+		EmailVerified     any    `json:"email_verified"`
 	}
+	var all map[string]json.RawMessage
 	if err := idt.Claims(&claims); err != nil {
 		return err
 	}
+	if err := idt.Claims(&all); err != nil {
+		return err
+	}
+	cfg := o.sessions.Cfg
+	groups := groupsClaim(all[groupsClaimName(cfg.Policy.GroupsClaim)])
 	u := store.User{Sub: idt.Subject, Name: claims.Name, Email: claims.Email, EmailVerified: claims.EmailVerified == true}
-	u.OIDCAdmin = o.sessions.Cfg.AdminGroup != "" && slices.Contains(claims.Groups, o.sessions.Cfg.AdminGroup)
+	u.OIDCAdmin = (cfg.AdminGroup != "" && slices.Contains(groups, cfg.AdminGroup)) || config.InAnyGroup(groups, cfg.Policy.AdminGroups)
+	// Admins (admin groups or TEUBBY_ADMINS) always get in, so access_groups cannot lock them out.
+	if len(cfg.Policy.AccessGroups) > 0 && !config.InAnyGroup(groups, cfg.Policy.AccessGroups) && !IsAdmin(cfg, u) {
+		slog.Warn("oidc login denied", "reason", "access_groups", "sub", u.Sub)
+		return errAccessDenied
+	}
 	for _, n := range []string{claims.PreferredUsername, claims.Email, idt.Subject} {
 		if u.Name == "" {
 			u.Name = n
@@ -117,6 +137,11 @@ func (o *OIDC) callback(w http.ResponseWriter, r *http.Request) error {
 	}
 	if err := o.sessions.Store.UpsertUser(r.Context(), u, o.sessions.Now().Unix()); err != nil {
 		return err
+	}
+	if o.OnLogin != nil {
+		if err := o.OnLogin(r.Context(), u.Sub, groups); err != nil {
+			return err
+		}
 	}
 	sc, err := o.sessions.NewUser(r.Context(), u.Sub)
 	if err != nil {
@@ -127,4 +152,29 @@ func (o *OIDC) callback(w http.ResponseWriter, r *http.Request) error {
 	slog.Info("login", "sub", u.Sub)
 	http.Redirect(w, r, "/", http.StatusFound)
 	return nil
+}
+
+func groupsClaimName(n string) string {
+	if n == "" {
+		return "groups"
+	}
+	return n
+}
+
+// groupsClaim reads a groups claim: an array of strings (other elements are
+// skipped) or a single string. Anything else is no group.
+func groupsClaim(raw json.RawMessage) []string {
+	var one string
+	if json.Unmarshal(raw, &one) == nil {
+		return []string{one}
+	}
+	var list []any
+	json.Unmarshal(raw, &list)
+	out := make([]string, 0, len(list))
+	for _, g := range list {
+		if s, ok := g.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
 }

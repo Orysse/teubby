@@ -1,0 +1,77 @@
+{{- $fn := include "teubby.fullname" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fn }}-front
+  labels:
+    {{- include "teubby.labels" . | nindent 4 }}
+    {{- include "teubby.component" (dict "ctx" . "component" "front") | nindent 4 }}
+    app.kubernetes.io/version: {{ .Values.front.image.tag | quote }}
+spec:
+  replicas: {{ .Values.front.replicas }}
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels: {{- include "teubby.selector" (dict "ctx" . "component" "front") | nindent 6 }}
+  template:
+    metadata:
+      {{- with .Values.front.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        {{- include "teubby.labels" . | nindent 8 }}
+        {{- include "teubby.component" (dict "ctx" . "component" "front") | nindent 8 }}
+        {{- with .Values.front.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: front
+          image: "{{ .Values.front.image.repository }}:{{ .Values.front.image.tag }}"
+          imagePullPolicy: {{ .Values.front.image.pullPolicy }}
+          env:
+            - { name: TZ, value: {{ .Values.timezone | quote }} }
+          ports:
+            - { name: http, containerPort: 8080 }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 30
+          resources: {{- toYaml .Values.front.resources | nindent 12 }}
+          securityContext: {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: {{ .Values.front.tmpSizeLimit }}
+      {{- with .Values.front.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.front.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.front.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fn }}-front
+  labels:
+    {{- include "teubby.labels" . | nindent 4 }}
+    {{- include "teubby.component" (dict "ctx" . "component" "front") | nindent 4 }}
+  {{- with .Values.front.service.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  selector: {{- include "teubby.selector" (dict "ctx" . "component" "front") | nindent 4 }}
+  ports:
+    - { name: http, port: {{ .Values.front.service.port }}, targetPort: http }

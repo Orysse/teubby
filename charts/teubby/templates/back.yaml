@@ -1,0 +1,194 @@
+{{- include "teubby.validate" . -}}
+{{- $fn := include "teubby.fullname" . -}}
+{{- $p := .Values.back.persistence -}}
+{{- if and $p.enabled (not $p.existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $fn }}-data
+  labels: {{- include "teubby.labels" . | nindent 4 }}
+  {{- with $p.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  accessModes: {{- toYaml $p.accessModes | nindent 4 }}
+  {{- if eq $p.storageClass "-" }}
+  storageClassName: ""
+  {{- else if $p.storageClass }}
+  storageClassName: {{ $p.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $p.size }}
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fn }}-back
+  labels:
+    {{- include "teubby.labels" . | nindent 4 }}
+    {{- include "teubby.component" (dict "ctx" . "component" "back") | nindent 4 }}
+    app.kubernetes.io/version: {{ .Values.back.image.tag | default .Chart.AppVersion | quote }}
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {{- include "teubby.selector" (dict "ctx" . "component" "back") | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/policy: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- with .Values.back.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "teubby.labels" . | nindent 8 }}
+        {{- include "teubby.component" (dict "ctx" . "component" "back") | nindent 8 }}
+        {{- with .Values.back.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: back
+          image: {{ include "teubby.backImage" . | quote }}
+          imagePullPolicy: {{ .Values.back.image.pullPolicy }}
+          env:
+            - { name: TZ, value: {{ .Values.timezone | quote }} }
+            - { name: HOME, value: /tmp }
+            - { name: TEUBBY_LISTEN_ADDR, value: "0.0.0.0:8080" }
+            - { name: TEUBBY_PUBLIC_ORIGIN, value: {{ .Values.publicOrigin | quote }} }
+            {{- if .Values.trustedProxies }}
+            - { name: TEUBBY_TRUSTED_PROXIES, value: {{ join "," .Values.trustedProxies | quote }} }
+            {{- end }}
+            - { name: TEUBBY_OIDC_ISSUER, value: {{ .Values.oidc.issuer | quote }} }
+            - name: TEUBBY_OIDC_CLIENT_ID
+              valueFrom:
+                secretKeyRef: { name: {{ .Values.oidc.existingSecret | quote }}, key: {{ .Values.oidc.clientIdKey | quote }} }
+            - { name: TEUBBY_OIDC_CLIENT_SECRET_FILE, value: /run/secrets/oidc/client_secret }
+            - { name: TEUBBY_CONFIG_FILE, value: /etc/teubby/config.json }
+            - { name: TEUBBY_DB_PATH, value: /data/teubby.db }
+            - { name: TEUBBY_YTDLP_PATH, value: /bin/yt-dlp }
+            {{- with .Values.tuning }}
+            - { name: TEUBBY_PRESENCE_GRACE, value: {{ .presenceGrace | quote }} }
+            - { name: TEUBBY_START_TIMEOUT, value: {{ .startTimeout | quote }} }
+            - { name: TEUBBY_STALL_TIMEOUT, value: {{ .stallTimeout | quote }} }
+            - { name: TEUBBY_FAILURE_BREAKER, value: {{ .failureBreaker | quote }} }
+            - { name: TEUBBY_PLAYER_RELOAD, value: {{ .playerReload | quote }} }
+            - { name: TEUBBY_LONG_TRACK_WARN, value: {{ .longTrackWarn | quote }} }
+            - { name: TEUBBY_MAX_QUEUE, value: {{ .maxQueue | quote }} }
+            - { name: TEUBBY_MAX_FOLDERS, value: {{ .maxFolders | quote }} }
+            - { name: TEUBBY_MAX_FOLDER_ITEMS, value: {{ .maxFolderItems | quote }} }
+            - { name: TEUBBY_PLAYS_RETENTION, value: {{ .playsRetention | quote }} }
+            {{- end }}
+            {{- if .Values.navidrome.enabled }}
+            - { name: TEUBBY_NAVIDROME_URL, value: {{ .Values.navidrome.url | quote }} }
+            - { name: TEUBBY_NAVIDROME_USER, value: {{ .Values.navidrome.user | quote }} }
+            - { name: TEUBBY_NAVIDROME_PASSWORD_FILE, value: /run/secrets/navidrome/password }
+            - { name: TEUBBY_ND_DEFAULT_GAIN_DB, value: {{ .Values.navidrome.defaultGainDb | quote }} }
+            {{- end }}
+            {{- if .Values.spotify.enabled }}
+            - name: TEUBBY_SPOTIFY_CLIENT_ID
+              valueFrom:
+                secretKeyRef: { name: {{ .Values.spotify.existingSecret | quote }}, key: {{ .Values.spotify.clientIdKey | quote }} }
+            - { name: TEUBBY_SPOTIFY_CLIENT_SECRET_FILE, value: /run/secrets/spotify/client_secret }
+            - { name: TEUBBY_TOKEN_KEY_FILE, value: /run/secrets/token-key/key }
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - { name: http, containerPort: 8080 }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 30
+          resources: {{- toYaml .Values.back.resources | nindent 12 }}
+          securityContext: {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: tmp, mountPath: /tmp }
+            - { name: policy, mountPath: /etc/teubby, readOnly: true }
+            - { name: oidc, mountPath: /run/secrets/oidc, readOnly: true }
+            {{- if .Values.navidrome.enabled }}
+            - { name: navidrome, mountPath: /run/secrets/navidrome, readOnly: true }
+            {{- end }}
+            {{- if .Values.spotify.enabled }}
+            - { name: spotify, mountPath: /run/secrets/spotify, readOnly: true }
+            - { name: token-key, mountPath: /run/secrets/token-key, readOnly: true }
+            {{- end }}
+      volumes:
+        - name: data
+          {{- if not $p.enabled }}
+          emptyDir: {}
+          {{- else }}
+          persistentVolumeClaim:
+            claimName: {{ default (printf "%s-data" $fn) $p.existingClaim }}
+          {{- end }}
+        - name: tmp
+          emptyDir:
+            sizeLimit: {{ .Values.back.tmpSizeLimit }}
+        - name: policy
+          configMap:
+            name: {{ $fn }}-policy
+        - name: oidc
+          secret:
+            secretName: {{ .Values.oidc.existingSecret | quote }}
+            defaultMode: 0440
+            items:
+              - { key: {{ .Values.oidc.clientSecretKey | quote }}, path: client_secret }
+        {{- if .Values.navidrome.enabled }}
+        - name: navidrome
+          secret:
+            secretName: {{ .Values.navidrome.existingSecret | quote }}
+            defaultMode: 0440
+            items:
+              - { key: {{ .Values.navidrome.passwordKey | quote }}, path: password }
+        {{- end }}
+        {{- if .Values.spotify.enabled }}
+        - name: spotify
+          secret:
+            secretName: {{ .Values.spotify.existingSecret | quote }}
+            defaultMode: 0440
+            items:
+              - { key: {{ .Values.spotify.clientSecretKey | quote }}, path: client_secret }
+        - name: token-key
+          secret:
+            secretName: {{ .Values.tokenKey.existingSecret | quote }}
+            defaultMode: 0440
+            items:
+              - { key: {{ .Values.tokenKey.key | quote }}, path: key }
+        {{- end }}
+      {{- with .Values.back.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.back.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.back.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fn }}-back
+  labels:
+    {{- include "teubby.labels" . | nindent 4 }}
+    {{- include "teubby.component" (dict "ctx" . "component" "back") | nindent 4 }}
+  {{- with .Values.back.service.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  selector: {{- include "teubby.selector" (dict "ctx" . "component" "back") | nindent 4 }}
+  ports:
+    - { name: http, port: {{ .Values.back.service.port }}, targetPort: http }

@@ -1,0 +1,51 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $np := .Values.networkPolicy -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "teubby.fullname" . }}-back
+  labels: {{- include "teubby.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "teubby.selector" (dict "ctx" . "component" "back") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: {{- toYaml $np.ingressFrom | nindent 8 }}
+      ports: [{ port: 8080, protocol: TCP }]
+  egress:
+    # DNS
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+      ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+    # Public internet on 443 (yt-dlp, Spotify, a public OIDC issuer); private ranges stay closed.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16]
+        - ipBlock:
+            cidr: ::/0
+            except: [fc00::/7, fe80::/10]
+      ports: [{ port: 443, protocol: TCP }]
+    {{- if $np.oidc.to }}
+    - to: {{- toYaml $np.oidc.to | nindent 8 }}
+      ports: [{ port: {{ $np.oidc.port }}, protocol: TCP }]
+    {{- end }}
+    {{- if and .Values.navidrome.enabled $np.navidrome.to }}
+    - to: {{- toYaml $np.navidrome.to | nindent 8 }}
+      ports: [{ port: {{ $np.navidrome.port }}, protocol: TCP }]
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "teubby.fullname" . }}-front
+  labels: {{- include "teubby.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "teubby.selector" (dict "ctx" . "component" "front") | nindent 6 }}
+  policyTypes: [Ingress, Egress]   # Egress listed with no rule: nothing goes out
+  ingress:
+    - from: {{- toYaml $np.ingressFrom | nindent 8 }}
+      ports: [{ port: 8080, protocol: TCP }]
+{{- end }}

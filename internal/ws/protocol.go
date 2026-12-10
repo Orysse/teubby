@@ -16,6 +16,8 @@ const ProtocolVersion = 1
 var (
 	ErrVersion    = errors.New("incompatible version")
 	ErrBadMessage = errors.New("bad message")
+	// ErrFeatureDisabled: the command is turned off by TEUBBY_CONFIG_FILE.
+	ErrFeatureDisabled = errors.New("feature disabled")
 )
 
 type Header struct {

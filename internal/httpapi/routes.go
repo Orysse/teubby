@@ -30,9 +30,14 @@ type Deps struct {
 // The pages and /static/ are served by teubby-front on the same host.
 func New(d Deps) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/session", func(w http.ResponseWriter, r *http.Request) { session(w, r, d.Sessions) })
+	mux.HandleFunc("GET /api/session", func(w http.ResponseWriter, r *http.Request) { session(w, r, d.Sessions, features(d.Cfg)) })
 	mux.HandleFunc("GET /api/prelogin", func(w http.ResponseWriter, r *http.Request) {
-		set, ok := auth.PreLoginFor(r.URL.Query().Get("for"))
+		for_ := r.URL.Query().Get("for")
+		if for_ == "local" && d.Cfg.Policy.LocalAccountsOff {
+			http.NotFound(w, r)
+			return
+		}
+		set, ok := auth.PreLoginFor(for_)
 		if !ok {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad_request"})
 			return
@@ -40,10 +45,14 @@ func New(d Deps) http.Handler {
 		writeJSON(w, http.StatusOK, map[string]string{"csrf": set(w)})
 	})
 	mux.Handle("POST /player/login", d.PlayerLogin)
-	mux.HandleFunc("POST /auth/local/login", d.Local.Login)
-	mux.HandleFunc("POST /auth/local/invite", d.Local.Invite)
-	mux.HandleFunc("POST /auth/local/register", d.Local.Register)
-	mux.HandleFunc("POST /auth/local/password", d.Local.Password)
+	if !d.Cfg.Policy.LocalAccountsOff {
+		mux.HandleFunc("POST /auth/local/login", d.Local.Login)
+		mux.HandleFunc("POST /auth/local/password", d.Local.Password)
+	}
+	if d.Cfg.Policy.AccountInvites() {
+		mux.HandleFunc("POST /auth/local/invite", d.Local.Invite)
+		mux.HandleFunc("POST /auth/local/register", d.Local.Register)
+	}
 	mux.HandleFunc("GET /auth/login", d.OIDC.Login)
 	mux.HandleFunc("GET /auth/callback", d.OIDC.Callback)
 	mux.HandleFunc("POST /auth/logout", d.Sessions.Logout)
@@ -52,8 +61,10 @@ func New(d Deps) http.Handler {
 		mux.HandleFunc("GET /auth/spotify/callback", d.Spotify.Callback)
 	}
 	mux.Handle("GET /api/rooms", d.Sessions.RequireUser(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { listRooms(w, r, d) })))
-	joinLim := auth.NewLimiterN(10, time.Minute)
-	mux.HandleFunc("POST /api/rooms/join", func(w http.ResponseWriter, r *http.Request) { joinRoom(w, r, d, joinLim) })
+	if !d.Cfg.Policy.RoomInvitesOff {
+		joinLim := auth.NewLimiterN(10, time.Minute)
+		mux.HandleFunc("POST /api/rooms/join", func(w http.ResponseWriter, r *http.Request) { joinRoom(w, r, d, joinLim) })
+	}
 	mux.HandleFunc("GET /ws/client", d.Hub.ServeClient)
 	mux.HandleFunc("GET /ws/player", d.Hub.ServePlayer)
 	mux.Handle("GET /api/nd/stream/{id}", d.Sessions.RequirePlayer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { ndStream(w, r, d) })))
@@ -65,7 +76,7 @@ func New(d Deps) http.Handler {
 // session tells the front which session the browser holds. A user session wins
 // over a player one; only the user kind gets its CSRF token (for the logout form)
 // and "local" (plus "username" for local accounts, for the password change form).
-func session(w http.ResponseWriter, r *http.Request, s *auth.Sessions) {
+func session(w http.ResponseWriter, r *http.Request, s *auth.Sessions, feats map[string]any) {
 	for _, kind := range []string{auth.KindUser, auth.KindPlayer} {
 		se, err := s.FromRequest(r, kind)
 		if errors.Is(err, auth.ErrNoSession) {
@@ -85,7 +96,7 @@ func session(w http.ResponseWriter, r *http.Request, s *auth.Sessions) {
 				return
 			}
 			// Same IsAdmin as the WebSocket commands: false for local accounts.
-			res := map[string]any{"kind": kind, "csrf": auth.CSRFToken(se), "local": false, "is_admin": auth.IsAdmin(s.Cfg, u)}
+			res := map[string]any{"kind": kind, "csrf": auth.CSRFToken(se), "local": false, "is_admin": auth.IsAdmin(s.Cfg, u), "features": feats}
 			if auth.IsLocalSub(se.UserSub) {
 				a, err := s.Store.LocalAccountBySub(r.Context(), se.UserSub)
 				if err != nil {
@@ -101,7 +112,17 @@ func session(w http.ResponseWriter, r *http.Request, s *auth.Sessions) {
 		}
 		return
 	}
-	writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+	writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized", "features": feats})
+}
+
+// features tells the pages what this server offers (booleans and the rooms mode, no secrets).
+func features(cfg config.Config) map[string]any {
+	p, mode := cfg.Policy, "ui"
+	if p.Declarative {
+		mode = "declarative"
+	}
+	return map[string]any{"local_accounts": !p.LocalAccountsOff, "account_invites": p.AccountInvites(), "room_invites": !p.RoomInvitesOff,
+		"rooms_mode": mode, "spotify": cfg.SpotifyClientID != "", "navidrome": cfg.NavidromeURL != ""}
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

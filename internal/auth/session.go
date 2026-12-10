@@ -93,7 +93,8 @@ func (s *Sessions) Check(ctx context.Context, idHash []byte, kind string) (store
 		return store.Session{}, err
 	}
 	now := s.Now().Unix()
-	if se.Kind != kind || now >= se.ExpiresAt || now >= se.AbsoluteExpiresAt {
+	// With local accounts off, their sessions count as none (sockets close 4003 at the next check).
+	if se.Kind != kind || now >= se.ExpiresAt || now >= se.AbsoluteExpiresAt || (s.Cfg.Policy.LocalAccountsOff && IsLocalSub(se.UserSub)) {
 		return store.Session{}, ErrNoSession
 	}
 	if kind == KindPlayer {

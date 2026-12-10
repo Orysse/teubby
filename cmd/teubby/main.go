@@ -173,6 +173,9 @@ func serve(ctx context.Context) error {
 		hub.ND.DefaultGainDB = cfg.NDDefaultGainDB
 	}
 	sess.OnLogout = hub.CloseSession
+	if cfg.Policy.Declarative {
+		oidc.OnLogin = hub.SyncGroups
+	}
 
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,

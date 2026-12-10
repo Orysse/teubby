@@ -19,12 +19,16 @@ import (
 )
 
 func newHandler(t *testing.T) (http.Handler, *auth.Sessions) {
+	return newHandlerCfg(t, config.Policy{})
+}
+
+func newHandlerCfg(t *testing.T, p config.Policy) (http.Handler, *auth.Sessions) {
 	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	cfg := config.Config{PublicOrigin: "https://teubby.example", PublicHost: "teubby.example", AdminSubs: map[string]bool{"boss": true}}
+	cfg := config.Config{PublicOrigin: "https://teubby.example", PublicHost: "teubby.example", AdminSubs: map[string]bool{"boss": true}, Policy: p}
 	sess := &auth.Sessions{Store: st, Cfg: cfg, Now: time.Now}
 	// OIDC stays nil: discovery needs a provider and its routes are covered in internal/auth.
 	return New(Deps{Cfg: cfg, Store: st, Sessions: sess, PlayerLogin: &auth.PlayerLogin{Sessions: sess, Limiter: auth.NewLimiter()}, Local: auth.NewLocal(sess, nil),
@@ -82,7 +86,8 @@ func TestAPISession(t *testing.T) {
 		}
 	}
 
-	check("none", get(h, "/api/session"), http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+	feats := map[string]any{"local_accounts": true, "account_invites": true, "room_invites": true, "rooms_mode": "ui", "spotify": false, "navidrome": false}
+	check("none", get(h, "/api/session"), http.StatusUnauthorized, map[string]any{"error": "unauthorized", "features": feats})
 	check("bogus cookie", get(h, "/api/session", &http.Cookie{Name: auth.UserCookie, Value: "x"}), http.StatusUnauthorized, nil)
 
 	sess.Store.UpsertUser(ctx, store.User{Sub: "u", Name: "U"}, 1)
@@ -91,11 +96,11 @@ func TestAPISession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	check("user", get(h, "/api/session", uc), 200, map[string]any{"kind": "user", "csrf": auth.CSRFToken(se), "local": false, "is_admin": false})
+	check("user", get(h, "/api/session", uc), 200, map[string]any{"kind": "user", "csrf": auth.CSRFToken(se), "local": false, "is_admin": false, "features": feats})
 	sess.Store.UpsertUser(ctx, store.User{Sub: "boss", Name: "B"}, 1)
 	bc, _ := sess.NewUser(ctx, "boss")
 	bs, _ := sess.FromRequest(withCookie(bc), auth.KindUser)
-	check("admin", get(h, "/api/session", bc), 200, map[string]any{"kind": "user", "csrf": auth.CSRFToken(bs), "local": false, "is_admin": true})
+	check("admin", get(h, "/api/session", bc), 200, map[string]any{"kind": "user", "csrf": auth.CSRFToken(bs), "local": false, "is_admin": true, "features": feats})
 
 	id, _, _ := auth.CreatePlayer(ctx, sess.Store, "salle", 1, time.Now())
 	pc, _ := sess.NewPlayer(ctx, id)

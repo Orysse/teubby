@@ -55,6 +55,75 @@ For people without an account on the OIDC provider. An admin creates an invite f
 
 Endpoints, flows, limits and threat notes are in [docs/protocol.md](docs/protocol.md#local-accounts).
 
+## Policy file (`TEUBBY_CONFIG_FILE`)
+
+Optional JSON file (the Helm chart renders it from its values) that turns features off and can drive rooms from OIDC groups. Without the file, and for every key it leaves out, the server behaves as before. Unknown keys and invalid values stop the server at startup with a message naming the key. The CLI ignores the file.
+
+```json
+{
+  "auth": {
+    "local_accounts": true,
+    "account_invites": true,
+    "oidc": { "groups_claim": "groups", "access_groups": [], "admin_groups": [] }
+  },
+  "rooms": {
+    "mode": "ui",
+    "room_invites": true,
+    "declared": []
+  }
+}
+```
+
+| Key | Default | |
+|---|---|---|
+| `auth.local_accounts` | `true` | `false`: no local accounts. Every `/auth/local/*` route and `/api/prelogin?for=local` answer 404, `invite.*` and `account.*` answer `feature_disabled`, and existing local sessions count as none (their sockets close with 4003 within 5 s). The accounts stay in the database |
+| `auth.account_invites` | `true` | `false`: no new local accounts. `invite.*` answer `feature_disabled`, `/auth/local/invite` and `/auth/local/register` answer 404; login and password change still work. Must be `false` when `local_accounts` is `false` |
+| `auth.oidc.groups_claim` | `"groups"` | ID token claim holding the user's groups: an array of strings or a single string. `^[A-Za-z0-9_.:/-]{1,64}$` |
+| `auth.oidc.access_groups` | `[]` | not empty: only members of one of these groups (or admins) may log in; others go to `/login?error=access_denied` without a session, and the refusal is logged |
+| `auth.oidc.admin_groups` | `[]` | members of any of these groups are global admins. `TEUBBY_ADMIN_GROUP`, if set, counts as one more; `TEUBBY_ADMINS` still works |
+| `rooms.mode` | `"ui"` | `ui`: admins create and manage rooms from the client page. `declarative`: rooms come from `declared` (below) |
+| `rooms.room_invites` | `true` | `false`: `room_invite.*` answer `feature_disabled` and `POST /api/rooms/join` answers 404 |
+| `rooms.declared` | `[]` | declarative mode only: `{"slug", "name", "member_groups", "manager_groups"}` per room. Slugs follow the room rules (2 to 32 of `a-z`, `0-9`, `-`, unique), names 1 to 40 characters |
+
+The scope `groups` is requested whenever `access_groups`, `admin_groups`, `TEUBBY_ADMIN_GROUP` or declarative mode is set. Groups are read at each login and never stored: only the outcome is (the admin flag and the room memberships).
+
+**Declarative rooms**:
+
+- At startup the declared rooms are created, or renamed to their declared name. In declared rooms, local accounts lose their memberships, account invites lose the room, and room invites are revoked.
+- Rooms that are not declared are never deleted: the server logs a warning and leaves them as they are (global admins and their current members only, no group sync). Delete them from the client page once they are empty.
+- At each OIDC login, the user's role in each declared room follows their groups: in `manager_groups` → manager, else in `member_groups` → member, else no membership. The changes are applied in one transaction. A lost membership drops the user's queue and rotation slot in that room and closes their sockets there with 4004, like `member.remove`.
+- **Group changes take effect at the next login** (sessions last up to 30 days; logging out and in again applies them at once). Global admins see every room as usual.
+- On declared rooms, `room.rename`, `room.delete`, `room.set_role`, `member.remove` and `room_invite.*` answer `feature_disabled`, and so does `room.create`: groups manage these rooms. `invite.create` cannot target a declared room.
+- Local accounts have no groups, so they are never members of a declared room.
+
+### Example: lab assistants
+
+Sign-in only through the institution's OIDC provider, no local accounts and no invite links, one room per lab, managed by groups:
+
+```json
+{
+  "auth": {
+    "local_accounts": false,
+    "account_invites": false,
+    "oidc": {
+      "groups_claim": "groups",
+      "access_groups": ["lab-assistants"],
+      "admin_groups": ["lab-it"]
+    }
+  },
+  "rooms": {
+    "mode": "declarative",
+    "room_invites": false,
+    "declared": [
+      { "slug": "kb01", "name": "Lab KB01", "member_groups": ["lab-kb01"], "manager_groups": ["lab-kb01-leads"] },
+      { "slug": "kb02", "name": "Lab KB02", "member_groups": ["lab-kb02"], "manager_groups": ["lab-kb02-leads"] }
+    ]
+  }
+}
+```
+
+Only `lab-assistants` (and `lab-it`) members get in; `lab-it` members are global admins; an assistant in `lab-kb01` lands in "Lab KB01", and a `lab-kb01-leads` member manages it (pause, skip, clear queues). The pre-existing `default` room stays, reachable by admins and its old members, until an admin deletes it. Create each room's kiosk player with `teubby player create <name> --room kb01`.
+
 ## Deploy the kiosk (room PC)
 
 The room PC stays on NixOS:
@@ -76,7 +145,8 @@ The room PC stays on NixOS:
 | `TEUBBY_OIDC_ISSUER`, `TEUBBY_OIDC_CLIENT_ID` | required | discovery runs at startup: the issuer must be reachable |
 | `TEUBBY_OIDC_CLIENT_SECRET_FILE` | required | file containing the secret |
 | `TEUBBY_ADMINS` | empty | `sub:<v>,email:<v>` (email only if verified) |
-| `TEUBBY_ADMIN_GROUP` | empty | OIDC group (claim `groups`, scope `groups` requested when set) whose members are admins. Read at login: removal from the group takes effect at the next login. |
+| `TEUBBY_ADMIN_GROUP` | empty | OIDC group whose members are admins (added to `auth.oidc.admin_groups`; claim set by `auth.oidc.groups_claim`, default `groups`). Read at login: removal from the group takes effect at the next login. |
+| `TEUBBY_CONFIG_FILE` | empty | JSON policy file, see [Policy file](#policy-file-teubby_config_file) |
 | `TEUBBY_DB_PATH` | required (image: `/data/teubby.db`) | SQLite file; backups go next to it in `backups/` |
 | `TEUBBY_YTDLP_PATH` | required (image: `/bin/yt-dlp`) | yt-dlp binary |
 | `TEUBBY_PRESENCE_GRACE` | `150s` | time before an absent person's queue is deleted |

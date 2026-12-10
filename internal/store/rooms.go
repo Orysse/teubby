@@ -289,3 +289,73 @@ func (s *Store) JoinRoom(ctx context.Context, tokenHash []byte, sub string, now 
 	})
 	return slug, err
 }
+
+// --- declarative rooms ---
+
+// ApplyDeclared runs at boot in declarative mode: it creates the missing rooms
+// (slugs and names already validated) and renames the others, then keeps the
+// declared rooms group-managed only: local accounts lose their memberships,
+// account invites lose the room and room invites are revoked.
+func (s *Store) ApplyDeclared(ctx context.Context, rooms map[string]string, now int64) error {
+	return s.WithTx(ctx, func(tx *Store) error {
+		for slug, name := range rooms {
+			r, err := tx.RenameRoom(ctx, slug, name)
+			if errors.Is(err, ErrNotFound) {
+				r, err = tx.CreateRoom(ctx, slug, name, now)
+			}
+			if err != nil {
+				return err
+			}
+			_, err = tx.q.ExecContext(ctx, `DELETE FROM room_members WHERE room_id = ? AND user_sub LIKE 'local:%'`, r.ID)
+			if err == nil {
+				_, err = tx.q.ExecContext(ctx, `UPDATE invites SET room_id = NULL WHERE room_id = ?`, r.ID)
+			}
+			if err == nil {
+				_, err = tx.q.ExecContext(ctx, `UPDATE room_invites SET revoked_at = ? WHERE room_id = ? AND revoked_at IS NULL`, now, r.ID)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// SyncMembers sets sub's role in each room of want (slug: role, "" for no
+// membership) in one transaction and returns what changed: room id to the
+// new role, "" for a removed membership. Unknown slugs are skipped.
+func (s *Store) SyncMembers(ctx context.Context, sub string, want map[string]string, now int64) (map[int64]string, error) {
+	changed := map[int64]string{}
+	err := s.WithTx(ctx, func(tx *Store) error {
+		for slug, role := range want {
+			r, err := tx.RoomBySlug(ctx, slug)
+			if errors.Is(err, ErrNotFound) {
+				continue
+			} else if err != nil {
+				return err
+			}
+			cur, err := tx.MemberRole(ctx, r.ID, sub)
+			if errors.Is(err, ErrNotFound) {
+				cur, err = "", nil
+			}
+			switch {
+			case err != nil:
+				return err
+			case cur == role:
+				continue
+			case role == "":
+				err = tx.RemoveMember(ctx, r.ID, sub, "")
+			case cur == "":
+				_, err = tx.q.ExecContext(ctx, `INSERT INTO room_members (room_id, user_sub, role, joined_at) VALUES (?, ?, ?, ?)`, r.ID, sub, role, now)
+			default:
+				err = tx.SetMemberRole(ctx, r.ID, sub, role)
+			}
+			if err != nil {
+				return err
+			}
+			changed[r.ID] = role
+		}
+		return nil
+	})
+	return changed, err
+}

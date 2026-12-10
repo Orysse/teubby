@@ -1,0 +1,43 @@
+{{- if .Values.ingress.enabled }}
+{{- $fn := include "teubby.fullname" . -}}
+{{- $host := .Values.ingress.host | default (include "teubby.host" .) -}}
+# /player/login is routed to the back (POST only there): an Ingress cannot match on the method,
+# so the GET page of the front is not reachable through this Ingress (see the chart README).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $fn }}
+  labels: {{- include "teubby.labels" . | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- if .Values.ingress.tls.secretName }}
+  tls:
+    - hosts: [{{ $host | quote }}]
+      secretName: {{ .Values.ingress.tls.secretName }}
+  {{- end }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          {{- range $path := list "/ws/" "/auth/" "/api/" }}
+          - path: {{ $path }}
+            pathType: Prefix
+            backend:
+              service: { name: {{ $fn }}-back, port: { name: http } }
+          {{- end }}
+          {{- range $path := list "/healthz" "/player/login" }}
+          - path: {{ $path }}
+            pathType: Exact
+            backend:
+              service: { name: {{ $fn }}-back, port: { name: http } }
+          {{- end }}
+          - path: /
+            pathType: Prefix
+            backend:
+              service: { name: {{ $fn }}-front, port: { name: http } }
+{{- end }}

@@ -48,6 +48,11 @@ func (h *Hub) StartRooms(ctx context.Context) error {
 	h.mu.Lock()
 	h.bg = ctx
 	h.mu.Unlock()
+	if h.Cfg.Policy.Declarative {
+		if err := h.applyDeclared(ctx); err != nil {
+			return err
+		}
+	}
 	rs, err := h.Store.ListRooms(ctx)
 	if err != nil {
 		return err
@@ -199,6 +204,18 @@ func (h *Hub) SendRooms(ctx context.Context, only string) {
 	}
 }
 
+// setConnRole updates the displayed role of sub's sockets on a room and resends its state.
+func (h *Hub) setConnRole(roomID int64, sub, role string) {
+	h.mu.Lock()
+	for cn := range h.clients {
+		if cn.roomID == roomID && cn.user.Sub == sub {
+			cn.role = role
+		}
+	}
+	h.mu.Unlock()
+	h.republish(roomID)
+}
+
 // republish resends a room's last state, e.g. after a role or name change.
 func (h *Hub) republish(roomID int64) {
 	h.mu.Lock()
@@ -257,14 +274,7 @@ func (h *Hub) handleRoomCmd(ctx context.Context, c *conn, m *RoomCmd) {
 			return
 		}
 		slog.Info("room role set", "room", r.ID, "sub", m.Sub, "role", m.Role, "by", c.user.Sub)
-		h.mu.Lock()
-		for cn := range h.clients {
-			if cn.roomID == r.ID && cn.user.Sub == m.Sub {
-				cn.role = m.Role
-			}
-		}
-		h.mu.Unlock()
-		h.republish(r.ID)
+		h.setConnRole(r.ID, m.Sub, m.Role)
 		h.SendRooms(ctx, m.Sub)
 		h.sendMembers(ctx, c, m.RequestID, r.ID)
 	default: // room.members

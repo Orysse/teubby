@@ -1,0 +1,202 @@
+# Teubby: two Deployments (back: Go + SQLite, front: static nginx) behind one public host.
+# Secrets are never set here: create them yourself and reference them with existingSecret.
+
+# Public origin, scheme://host[:port] only (https, or http on localhost). REQUIRED.
+# The WebSocket Origin check and the OIDC/Spotify callbacks derive from it
+# (https://<host>/auth/callback, https://<host>/auth/spotify/callback).
+publicOrigin: ""
+
+# CIDRs of the proxies whose X-Forwarded-For is trusted (the ingress controller or gateway data
+# plane as seen from the pod network, e.g. the pod CIDR). Without it the login rate limits key on
+# the proxy's IP. Empty: the back's default (loopback only).
+trustedProxies: []
+#  - 10.42.0.0/16
+
+# TZ of both containers.
+timezone: UTC
+
+# OIDC login (required by the back end today).
+oidc:
+  # Issuer URL; discovery runs at startup, so it must be reachable from the back pod.
+  issuer: ""
+  # Secret holding the client id and the client secret. REQUIRED.
+  existingSecret: ""
+  clientIdKey: client_id
+  clientSecretKey: client_secret
+
+# Spotify playlist imports (and per-user Spotify connect with tokenKey).
+# Add https://<host>/auth/spotify/callback as a redirect URI in your Spotify app.
+spotify:
+  enabled: false
+  existingSecret: ""        # required when enabled
+  clientIdKey: client_id
+  clientSecretKey: client_secret
+
+# Key that encrypts users' Spotify refresh tokens (at least 32 bytes). REQUIRED when spotify is
+# enabled. Back it up with the database; changing it drops the stored Spotify links.
+#   kubectl create secret generic teubby-token-key --from-literal=key="$(openssl rand -base64 32)"
+tokenKey:
+  existingSecret: ""
+  key: key
+
+# Navidrome source (Subsonic API with a service account).
+navidrome:
+  enabled: false
+  url: ""                   # e.g. http://navidrome.music.svc.cluster.local:4533
+  user: ""
+  existingSecret: ""        # Secret holding the account password
+  passwordKey: password
+  # Player gain (dB, -20 to 0) for songs without ReplayGain tags.
+  defaultGainDb: -6
+
+# Tuning, the back end's defaults. Durations use Go syntax (150s, 4h).
+tuning:
+  presenceGrace: 150s       # time before an absent person's queue is deleted
+  startTimeout: 45s         # `play` without `started`: the track goes back to its owner's queue
+  stallTimeout: 30s         # no `progress`: the player is flagged stalled
+  failureBreaker: 3         # consecutive failures before a room pauses
+  playerReload: 4h          # player page reload interval
+  longTrackWarn: 600s       # warning when a longer track is added
+  maxQueue: 30              # tracks per person
+  maxFolders: 20            # personal folders per person
+  maxFolderItems: 200       # saved tracks per folder
+  playsRetention: 2160h     # play history (90 days)
+
+# Any other environment variable for the back (TEUBBY_ADMINS, TEUBBY_ADMIN_GROUP...), as
+# Kubernetes EnvVar entries (name/value or name/valueFrom).
+extraEnv: []
+#  - name: TEUBBY_ADMINS
+#    value: "email:me@example.com"
+
+# Policy file, rendered as JSON to a ConfigMap and read through TEUBBY_CONFIG_FILE.
+# A change restarts the back. The defaults reproduce the behaviour before the policy file existed.
+policy:
+  auth:
+    local_accounts: true    # username/password accounts
+    account_invites: true   # admins may create account invite links
+    oidc:
+      groups_claim: groups
+      access_groups: []     # empty: any OIDC user may log in; else only members of one of these
+      admin_groups: []      # members are global admins (read at login)
+  rooms:
+    mode: ui                # ui: rooms are managed from the web UI; declarative: from `declared` below
+    room_invites: true      # managers may create room invite links
+    declared: []            # [{slug, name, member_groups: [..], manager_groups: [..]}]
+#    - slug: kb01
+#      name: Lab KB01
+#      member_groups: [lab]
+#      manager_groups: [lab-admins]
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+back:
+  image:
+    repository: ghcr.io/orysse/teubby-back
+    tag: ""                 # default: the chart's appVersion
+    pullPolicy: IfNotPresent
+  # Always 1 replica: SQLite and the rooms' state live in the process (strategy Recreate).
+  persistence:
+    enabled: true           # false: an emptyDir, the database is lost with the pod
+    existingClaim: ""       # use this PVC instead of creating one
+    storageClass: ""        # "": cluster default; "-": no class
+    size: 1Gi
+    accessModes: [ReadWriteOnce]
+    annotations: {}
+  tmpSizeLimit: 128Mi       # /tmp emptyDir (yt-dlp cache)
+  resources:                # yt-dlp + deno peak well above 256Mi; an OOM kill takes the whole pod
+    requests: { cpu: 50m, memory: 192Mi }
+    limits: { memory: 1Gi }
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  service:
+    port: 80
+    annotations: {}
+
+front:
+  replicas: 1
+  image:
+    repository: ghcr.io/orysse/teubby-front
+    tag: "0.8.0"
+    pullPolicy: IfNotPresent
+  tmpSizeLimit: 16Mi
+  resources:
+    requests: { cpu: 10m, memory: 16Mi }
+    limits: { memory: 64Mi }
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  service:
+    port: 80
+    annotations: {}
+
+# Same hardening for both pods (uid 65534, read-only root filesystem, no capabilities).
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65534
+  runAsGroup: 65534
+  fsGroup: 65534
+  seccompProfile:
+    type: RuntimeDefault
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
+# Exposure: enable ONE of ingress or httpRoute. Both send /ws/, /auth/, /api/, /healthz to the back
+# and everything else to the front. POST /player/login also goes to the back with httpRoute only
+# (see the README: an Ingress cannot match on the method).
+ingress:
+  enabled: false
+  className: ""
+  # Long-lived WebSockets: with ingress-nginx raise the proxy timeouts, e.g.
+  #   nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+  #   nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+  annotations: {}
+  host: ""                  # default: the host of publicOrigin
+  tls:
+    secretName: ""          # empty: no tls block (e.g. TLS terminated elsewhere)
+
+httpRoute:
+  enabled: false
+  hostname: ""              # default: the host of publicOrigin
+  # Gateways to attach to (Gateway API ParentReference entries). REQUIRED when enabled.
+  parentRefs: []
+#  - name: public
+#    namespace: gateway
+#    sectionName: teubby
+  # Response headers set on every rule. The apps set their own CSP and frame headers.
+  responseHeaders:
+    Strict-Transport-Security: "max-age=31536000; includeSubDomains"
+    X-Content-Type-Options: nosniff
+    Referrer-Policy: strict-origin-when-cross-origin
+
+# Standard Kubernetes NetworkPolicies (the CNI must enforce them).
+networkPolicy:
+  enabled: false
+  # Who may reach the pods on 8080: NetworkPolicyPeer entries for the ingress controller or the
+  # gateway data plane. Default: ingress-nginx's namespace.
+  ingressFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ingress-nginx
+  # Extra back egress. The back already reaches DNS (kube-system) and the public internet on 443
+  # (private ranges excluded: yt-dlp, Spotify, a public OIDC issuer). Add peers here for an
+  # issuer or a Navidrome inside the cluster or on a private network. Empty `to`: no rule.
+  oidc:
+    to: []
+    port: 443
+  navidrome:
+    to: []
+    port: 4533
+#  to:
+#    - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: music } }
+#      podSelector: { matchLabels: { app.kubernetes.io/name: navidrome } }
+#    - ipBlock: { cidr: 192.168.1.10/32 }

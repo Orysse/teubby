@@ -16,7 +16,7 @@ Both images share one public host; the gateway routes by path.
 | GET | `/api/session` | back | see below |
 | GET | `/api/prelogin` | back | see below |
 | POST | `/player/login` | back | form `csrf`, `token`; double-submit check against the `teubby_csrf_pre` cookie; 303 to `/player` with the `teubby_player` cookie, 403 on bad CSRF, 401 on bad token, 429 when rate-limited |
-| GET | `/auth/login`, `/auth/callback` | back | OIDC code flow; the callback redirects to `/` |
+| GET | `/auth/login`, `/auth/callback` | back | OIDC code flow; the callback redirects to `/`, or to `/login?error=access_denied` (no session) when `auth.oidc.access_groups` is set and the user is in none of them and not an admin |
 | POST | `/auth/local/login`, `/auth/local/register`, `/auth/local/password` | back | local accounts, JSON, see [Local accounts](#local-accounts) |
 | POST | `/auth/local/invite` | back | invite check, see [Local accounts](#local-accounts) |
 | GET | `/join#code=…` | front | invite landing page (registration form); the code is in the fragment, so it never reaches a server or its logs |
@@ -32,18 +32,31 @@ Both images share one public host; the gateway routes by path.
 
 All back responses carry `X-Content-Type-Options: nosniff`, `Referrer-Policy`, HSTS and a deny-all CSP. The JSON endpoints send `Cache-Control: no-store`.
 
+The policy file (`TEUBBY_CONFIG_FILE`, see the README) can turn routes off; they then answer 404 like unknown paths: `auth.local_accounts: false` removes every `/auth/local/*` route and `/api/prelogin?for=local`; `auth.account_invites: false` removes `/auth/local/invite` and `/auth/local/register` (login and password change stay); `rooms.room_invites: false` removes `POST /api/rooms/join`.
+
 ### `GET /api/session`
 
 Tells a page which session the browser holds (cookies only, `credentials: 'same-origin'`). A user session wins when both cookies are present.
 
 | Session | Status | Body |
 |---|---|---|
-| user (`teubby_session`) | 200 | `{"kind":"user","csrf":"<token>","local":false,"is_admin":false}`: the per-session token, to put in the logout form's `csrf` field (and in `X-CSRF-Token` for `/auth/local/password` and `/api/rooms/join`). `is_admin` is the global admin flag, computed like every rights check (always false for a local account); the lobby socket has no `state`, so this is where the page learns it. A local account gets `"local":true,"username":"<username>"`: show "changer le mot de passe" |
+| user (`teubby_session`) | 200 | `{"kind":"user","csrf":"<token>","local":false,"is_admin":false,"features":{…}}`: the per-session token, to put in the logout form's `csrf` field (and in `X-CSRF-Token` for `/auth/local/password` and `/api/rooms/join`). `is_admin` is the global admin flag, computed like every rights check (always false for a local account); the lobby socket has no `state`, so this is where the page learns it. A local account gets `"local":true,"username":"<username>"`: show "changer le mot de passe" |
 | player (`teubby_player`) | 200 | `{"kind":"player"}` |
-| none, expired or revoked | 401 | `{"error":"unauthorized"}` |
+| none, expired or revoked (also a local account's session while `auth.local_accounts` is false) | 401 | `{"error":"unauthorized","features":{…}}` |
 | database error | 503 | `{"error":"unavailable"}` (not a logout: retry) |
 
 The client page goes to `/auth/login` unless it gets `kind: "user"`. The player page goes to `/player/login` on 401.
+
+`features` is what this server offers, so the pages hide what is off (the login page hides the local form when `local_accounts` is false). Only booleans and the rooms mode, never a secret:
+
+```json
+{"local_accounts":true,"account_invites":true,"room_invites":true,"rooms_mode":"ui","spotify":false,"navidrome":true}
+```
+
+- `local_accounts`, `account_invites`, `room_invites`, `rooms_mode` (`ui` or `declarative`): the policy file. `account_invites` is never true without `local_accounts`. In `declarative` mode the declared rooms take no room invites whatever `room_invites` says.
+- `spotify`: Spotify playlist imports are configured; `navidrome`: the `nd` source is configured.
+
+The login page also reads `?error=access_denied` (set by the OIDC callback): the account is valid but not allowed on this server.
 
 ### `GET /api/nd/stream/{id}`
 
@@ -298,6 +311,7 @@ Reply to a command that failed. `request_id` echoes the command's `request_id` (
 | `spotify.playlists` without a Spotify connection; `spotify.playlists` or a Spotify `playlist.import` when Spotify just revoked the access | `spotify_not_connected` |
 | playlist unknown, private or empty; a Spotify editorial or algorithmic playlist (blocked for new Spotify apps) | `playlist_unavailable` |
 | protocol version | `incompatible_version` |
+| turned off by the policy file: `invite.*` without account invites; `account.*` without local accounts; `room_invite.*` without room invites. In declarative mode: `room.create`; `room.rename`, `room.delete`, `room.set_role` on a declared room; `member.remove`, `room_invite.*` on a declared room's socket; `invite.create` with a declared `room` (declared rooms are managed by groups) | `feature_disabled` |
 | malformed or unknown message, invalid track key, both or neither of `url` and `track`, invalid `search` (unknown source, query empty after trimming, over 100 characters or with control characters); a room command on a lobby socket; `room.set_role` with a role other than `member` or `manager` | `bad_request` |
 | `room.*` or `invite.create` with an unknown `slug` / `room`; `room.set_role` or `member.remove` on a user who is not a member of that room; `room_invite.revoke` of an id that is not an invite of the socket's room | `not_found` |
 | `room.create` with an invalid slug (see [Rooms](#rooms)) | `invalid_slug` |

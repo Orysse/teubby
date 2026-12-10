@@ -1,0 +1,49 @@
+# Lab with declarative rooms: OIDC only, no local accounts, no invites, own Spotify app, no Navidrome.
+# Secrets to create beforehand (namespace of the release):
+#   kubectl create secret generic teubby-oidc --from-literal=client_id=... --from-literal=client_secret=...
+#   kubectl create secret generic teubby-spotify --from-literal=client_id=... --from-literal=client_secret=...
+#   kubectl create secret generic teubby-token-key --from-literal=key="$(openssl rand -base64 32)"
+publicOrigin: https://teubby.lab.example.org
+trustedProxies: [10.42.0.0/16]
+timezone: Europe/Paris
+
+oidc:
+  issuer: https://sso.lab.example.org
+  existingSecret: teubby-oidc
+
+spotify:
+  enabled: true
+  existingSecret: teubby-spotify
+tokenKey:
+  existingSecret: teubby-token-key
+
+policy:
+  auth:
+    local_accounts: false
+    account_invites: false
+    oidc:
+      groups_claim: groups
+      access_groups: [lab-staff, lab-assistants]
+      admin_groups: [lab-admins]
+  rooms:
+    mode: declarative
+    room_invites: false
+    declared:
+      - slug: kb01
+        name: Lab KB01
+        member_groups: [lab-assistants]
+        manager_groups: [lab-staff]
+      - slug: kb02
+        name: Lab KB02
+        member_groups: [lab-assistants]
+        manager_groups: [lab-staff]
+
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+  tls:
+    secretName: teubby-tls

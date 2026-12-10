@@ -35,3 +35,47 @@ jobs:
             nix run nixpkgs#skopeo -- copy --dest-creds "$REGISTRY_AUTH" \
               docker-archive:result "docker://ghcr.io/orysse/teubby-back:$tag"
           done
+
+  # Helm chart (charts/teubby): lint, render and validate on every push and PR.
+  chart:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - name: Lint and validate the chart
+        run: |
+          nix shell nixpkgs#kubernetes-helm nixpkgs#kubeconform -c bash -euo pipefail -c '
+            set=(--set publicOrigin=https://teubby.example.com --set oidc.issuer=https://auth.example.com --set oidc.existingSecret=teubby-oidc)
+            route=(--set httpRoute.enabled=true --set "httpRoute.parentRefs[0].name=public")
+            # Gateway API schemas from the datree CRDs catalog; other kinds use the default schemas.
+            kc=(kubeconform -strict -summary -schema-location default
+              -schema-location "https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json")
+            helm lint charts/teubby "${set[@]}"
+            helm lint charts/teubby -f charts/teubby/examples/lab-assistants.values.yaml
+            helm template t charts/teubby "${set[@]}" | "${kc[@]}"
+            helm template t charts/teubby "${set[@]}" "${route[@]}" | "${kc[@]}"
+            helm template t charts/teubby -f charts/teubby/examples/lab-assistants.values.yaml | "${kc[@]}"
+          '
+
+  # A tag vX.Y.Z publishes the chart at oci://ghcr.io/orysse/charts/teubby:X.Y.Z.
+  chart-publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: chart
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - name: Package and push the chart
+        env:
+          GH_ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          nix shell nixpkgs#kubernetes-helm -c bash -euo pipefail -c '
+            echo "$GH_TOKEN" | helm registry login ghcr.io -u "$GH_ACTOR" --password-stdin
+            helm package charts/teubby --version "'"$version"'" --app-version "'"$version"'" -d dist
+            helm push "dist/teubby-'"$version"'.tgz" oci://ghcr.io/orysse/charts
+          '

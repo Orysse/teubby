@@ -44,6 +44,7 @@ type Config struct {
 	TokenKey            string  // TEUBBY_TOKEN_KEY_FILE content; empty: per-user Spotify connect is disabled
 	TokenKeyIssue       string  // why TokenKey is empty (logged at startup, never the key)
 	NDDefaultGainDB     float64 // player gain of Navidrome songs without ReplayGain data
+	Policy              Policy  // TEUBBY_CONFIG_FILE; zero value: the defaults
 }
 
 // Load reads the full server configuration. Any invalid value is an error.
@@ -129,6 +130,9 @@ func Load() (Config, error) {
 		errs = append(errs, errors.New("TEUBBY_ND_DEFAULT_GAIN_DB: must be a number between -20 and 0"))
 	}
 	c.NDDefaultGainDB = g
+	if c.Policy, err = LoadPolicy(os.Getenv("TEUBBY_CONFIG_FILE")); err != nil {
+		errs = append(errs, err)
+	}
 	return c, errors.Join(errs...)
 }
 
