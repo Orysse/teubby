@@ -114,11 +114,21 @@ func (lo *lockouts) reset(key string) {
 	lo.mu.Unlock()
 }
 
-// CreateInvite stores an invite and returns its token, shown once and never stored.
-func CreateInvite(ctx context.Context, st *store.Store, createdBy string, now time.Time, days int, maxUses *int, note string) (int64, string, int64, error) {
+// CreateInvite stores an account invite (roomID 0: no room) and returns its
+// token, shown once and never stored.
+func CreateInvite(ctx context.Context, st *store.Store, createdBy string, now time.Time, days int, maxUses *int, note string, roomID int64) (int64, string, int64, error) {
 	tok := randomToken()
 	exp := now.Add(time.Duration(days) * 24 * time.Hour).Unix()
-	id, err := st.CreateInvite(ctx, HashToken(tok), createdBy, now.Unix(), exp, maxUses, note)
+	id, err := st.CreateInvite(ctx, HashToken(tok), createdBy, now.Unix(), exp, maxUses, note, roomID)
+	return id, tok, exp, err
+}
+
+// CreateRoomInvite stores an invite to a room and returns its 256-bit token,
+// shown once and never stored.
+func CreateRoomInvite(ctx context.Context, st *store.Store, roomID int64, createdBy string, now time.Time, days int, maxUses *int, note string) (int64, string, int64, error) {
+	tok := randomToken()
+	exp := now.Add(time.Duration(days) * 24 * time.Hour).Unix()
+	id, err := st.CreateRoomInvite(ctx, roomID, HashToken(tok), createdBy, now.Unix(), exp, maxUses, note)
 	return id, tok, exp, err
 }
 

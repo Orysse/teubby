@@ -15,11 +15,13 @@ import (
 const maxCover = 5 << 20
 
 // ndStream proxies the current track's audio to the player (RequirePlayer).
-// Only the song playing now can be streamed; only a few headers cross.
+// Only the song playing now in the player's own room can be streamed; only a
+// few headers cross.
 func ndStream(w http.ResponseWriter, r *http.Request, d Deps) {
 	id := r.PathValue("id")
-	src, cur := d.Hub.Playing()
-	if d.Hub.ND == nil || !track.ValidNDID(id) || src != "nd" || cur != id {
+	roomID, err := d.Store.PlayerRoom(r.Context(), auth.SessionFrom(r.Context()).PlayerID)
+	src, cur := d.Hub.Playing(roomID)
+	if err != nil || d.Hub.ND == nil || !track.ValidNDID(id) || src != "nd" || cur != id {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}

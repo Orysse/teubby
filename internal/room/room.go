@@ -82,11 +82,13 @@ type Member struct {
 	QueueLen  int
 }
 
-// Commands. Sub and IsAdmin are filled by the hub; IsAdmin is recomputed from config for every command.
+// Commands. Sub and the rights are filled by the hub, recomputed for every command:
+// IsAdmin is a global admin, CanManage a global admin or a manager of this room.
 type (
 	Cmd     any
 	AddItem struct {
 		Sub, Name string
+		IsAdmin   bool // global admins need no membership
 		Track     store.Track
 	}
 	RemoveItem struct {
@@ -97,16 +99,16 @@ type (
 	VoteSkip   struct{ Sub, PlayID string }
 	UnvoteSkip struct{ Sub, PlayID string }
 	Skip       struct {
-		Sub     string
-		IsAdmin bool
-		PlayID  string
+		Sub       string
+		CanManage bool
+		PlayID    string
 	}
 	Leave           struct{ Sub string }
-	AdminPause      struct{ IsAdmin bool }
-	AdminResume     struct{ IsAdmin bool }
+	AdminPause      struct{ CanManage bool }
+	AdminResume     struct{ CanManage bool }
 	AdminClearQueue struct {
-		IsAdmin bool
-		UserSub string
+		CanManage bool
+		UserSub   string
 	}
 	ClientConnected    struct{ Sub, Name string }
 	ClientDisconnected struct{ Sub string }
@@ -167,6 +169,7 @@ func (p persisted) row() store.RoomRow {
 }
 
 type Room struct {
+	id        int64 // rooms.id
 	cfg       config.Config
 	st        *store.Store
 	hub       Hub
@@ -188,22 +191,22 @@ type Room struct {
 	stalled        bool
 }
 
-// New loads the room from the store. Every rotation member starts with a
+// New loads room id from the store. Every rotation member starts with a
 // full presence grace, so a restart never empties all queues at once.
-func New(ctx context.Context, cfg config.Config, st *store.Store, hub Hub, clock Clock) (*Room, error) {
+func New(ctx context.Context, cfg config.Config, st *store.Store, hub Hub, clock Clock, id int64) (*Room, error) {
 	r := &Room{
-		cfg: cfg, st: st, hub: hub, clock: clock, tickEvery: 5 * time.Second,
+		id: id, cfg: cfg, st: st, hub: hub, clock: clock, tickEvery: 5 * time.Second,
 		cmds: make(chan envelope, 64), done: make(chan struct{}),
 		queues: map[string][]Item{}, names: map[string]string{}, conns: map[string]int{},
 		disconnectedAt: map[string]time.Time{}, pending: map[string][]Notice{}, pendingSince: map[string]time.Time{},
 	}
 	var err error
-	if r.rotation, err = st.Rotation(ctx); err != nil {
+	if r.rotation, err = st.Rotation(ctx, id); err != nil {
 		return nil, err
 	}
 	now := clock.Now()
 	for _, sub := range r.rotation {
-		q, err := st.QueueOf(ctx, sub)
+		q, err := st.QueueOf(ctx, id, sub)
 		if err != nil {
 			return nil, err
 		}
@@ -215,7 +218,7 @@ func New(ctx context.Context, cfg config.Config, st *store.Store, hub Hub, clock
 			return nil, err
 		}
 	}
-	row, err := st.LoadRoom(ctx)
+	row, err := st.LoadRoom(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -320,7 +323,7 @@ func (r *Room) handle(c Cmd) error {
 		if r.p.cur == nil || c.PlayID != r.p.cur.PlayID {
 			return ErrNotFound
 		}
-		if c.Sub != r.p.cur.Owner && !c.IsAdmin {
+		if c.Sub != r.p.cur.Owner && !c.CanManage {
 			return ErrForbidden
 		}
 		return r.endCurrent("skipped", true)
@@ -330,12 +333,12 @@ func (r *Room) handle(c Cmd) error {
 	case AdminPause, AdminResume:
 		return r.setPaused(c)
 	case AdminClearQueue:
-		if !c.IsAdmin {
+		if !c.CanManage {
 			return ErrForbidden
 		}
 		changed, err := r.dropMember(c.UserSub)
 		if changed {
-			r.notify(c.UserSub, Notice{"warn", "queue_cleared", "ta file a été vidée par un admin"})
+			r.notify(c.UserSub, Notice{"warn", "queue_cleared", "ta file a été vidée par un gérant de la salle"})
 		}
 		return err
 	case ClientConnected:
@@ -380,6 +383,16 @@ func (r *Room) persist(fn func(tx *store.Store) error) error {
 }
 
 func (r *Room) addItem(c AddItem) error {
+	// Checked here, serialized with the Leave the hub posts after deleting a
+	// membership: an add racing a removal can never land after it.
+	if !c.IsAdmin {
+		if _, err := r.st.MemberRole(context.Background(), r.id, c.Sub); errors.Is(err, store.ErrNotFound) {
+			return ErrForbidden
+		} else if err != nil {
+			slog.Error("room: membership check", "err", err)
+			return ErrInternal
+		}
+	}
 	if len(r.queues[c.Sub]) >= r.cfg.MaxQueue {
 		return ErrQueueFull
 	}
@@ -398,10 +411,10 @@ func (r *Room) addItem(c AddItem) error {
 			return err
 		}
 		var err error
-		if id, err = tx.AddQueueItem(ctx, c.Sub, c.Track.Key, r.clock.Now().Unix()); err != nil {
+		if id, err = tx.AddQueueItem(ctx, r.id, c.Sub, c.Track.Key, r.clock.Now().Unix()); err != nil {
 			return err
 		}
-		return tx.SetRotation(ctx, rot)
+		return tx.SetRotation(ctx, r.id, rot)
 	})
 	if err != nil {
 		return err
@@ -429,10 +442,10 @@ func (r *Room) removeItem(c RemoveItem) error {
 				rot = Remove(rot, owner)
 			}
 			err := r.persist(func(tx *store.Store) error {
-				if err := tx.RemoveQueueItem(context.Background(), it.ID); err != nil {
+				if err := tx.RemoveQueueItem(context.Background(), r.id, it.ID); err != nil {
 					return err
 				}
-				return tx.SetRotation(context.Background(), rot)
+				return tx.SetRotation(context.Background(), r.id, rot)
 			})
 			if err != nil {
 				return err
@@ -462,10 +475,10 @@ func (r *Room) dropMember(sub string) (bool, error) {
 	}
 	rot := Remove(r.rotation, sub)
 	err := r.persist(func(tx *store.Store) error {
-		if err := tx.DeleteQueue(context.Background(), sub); err != nil {
+		if err := tx.DeleteQueue(context.Background(), r.id, sub); err != nil {
 			return err
 		}
-		return tx.SetRotation(context.Background(), rot)
+		return tx.SetRotation(context.Background(), r.id, rot)
 	})
 	if err != nil {
 		return false, err
@@ -483,22 +496,22 @@ func (r *Room) setPaused(c Cmd) error {
 	np := r.p
 	switch c := c.(type) {
 	case AdminPause:
-		if !c.IsAdmin {
+		if !c.CanManage {
 			return ErrForbidden
 		}
 		np.paused = true
 	case AdminResume:
-		if !c.IsAdmin {
+		if !c.CanManage {
 			return ErrForbidden
 		}
 		// Reset the breaker too, otherwise the next failure would pause again at once.
 		np.paused, np.failures = false, 0
 	}
-	if err := r.persist(func(tx *store.Store) error { return tx.SaveRoom(context.Background(), np.row()) }); err != nil {
+	if err := r.persist(func(tx *store.Store) error { return tx.SaveRoom(context.Background(), r.id, np.row()) }); err != nil {
 		return err
 	}
 	r.p = np
-	slog.Info("room paused", "paused", np.paused)
+	slog.Info("room paused", "room", r.id, "paused", np.paused)
 	r.startNext()
 	return nil
 }

@@ -20,6 +20,8 @@ import (
 type ndEnv struct {
 	h          http.Handler
 	hub        *ws.Hub
+	st         *store.Store
+	sess       *auth.Sessions
 	user, play *http.Cookie
 }
 
@@ -41,11 +43,11 @@ func newNDEnv(t *testing.T, enabled bool) ndEnv {
 	}
 	st.UpsertUser(ctx, store.User{Sub: "u", Name: "U"}, 1)
 	uc, _ := sess.NewUser(ctx, "u")
-	pid, _, _ := auth.CreatePlayer(ctx, st, "salle", time.Now())
+	pid, _, _ := auth.CreatePlayer(ctx, st, "salle", 1, time.Now())
 	pc, _ := sess.NewPlayer(ctx, pid)
 	// The stream endpoint reads the current track from the hub's last snapshot.
-	hub.Publish(room.Snapshot{Now: &room.NowPlaying{Track: store.Track{Source: "nd", SourceID: "song1"}}})
-	return ndEnv{New(Deps{Cfg: cfg, Store: st, Sessions: sess, PlayerLogin: &auth.PlayerLogin{Sessions: sess, Limiter: auth.NewLimiter()}, Hub: hub}), hub, uc, pc}
+	hub.Publish(1, room.Snapshot{Now: &room.NowPlaying{Track: store.Track{Source: "nd", SourceID: "song1"}}})
+	return ndEnv{New(Deps{Cfg: cfg, Store: st, Sessions: sess, PlayerLogin: &auth.PlayerLogin{Sessions: sess, Limiter: auth.NewLimiter()}, Hub: hub}), hub, st, sess, uc, pc}
 }
 
 func TestNDStream(t *testing.T) {
@@ -75,8 +77,26 @@ func TestNDStream(t *testing.T) {
 		rw.Header().Get("Content-Length") != "4" {
 		t.Fatalf("range: %d %q %v", rw.Code, rw.Body, rw.Header())
 	}
+	// The player of another room cannot stream this room's track, and vice versa.
+	ctx := context.Background()
+	r2, err := e.st.CreateRoom(ctx, "bb", "B", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2, _, _ := auth.CreatePlayer(ctx, e.st, "kiosk-b", r2.ID, time.Now())
+	c2, _ := e.sess.NewPlayer(ctx, p2)
+	if w := get(e.h, "/api/nd/stream/song1", c2); w.Code != http.StatusNotFound {
+		t.Errorf("other room's player: %d", w.Code)
+	}
+	e.hub.Publish(r2.ID, room.Snapshot{Now: &room.NowPlaying{Track: store.Track{Source: "nd", SourceID: "html1"}}})
+	if w := get(e.h, "/api/nd/stream/html1", e.play); w.Code != http.StatusNotFound {
+		t.Errorf("room 2's track from room 1's player: %d", w.Code)
+	}
+	if w := get(e.h, "/api/nd/stream/html1", c2); w.Code == http.StatusNotFound || w.Code == http.StatusUnauthorized {
+		t.Errorf("own room's track: %d", w.Code)
+	}
 	// Once something else plays, the song is no longer streamable.
-	e.hub.Publish(room.Snapshot{Now: &room.NowPlaying{Track: store.Track{Source: "yt", SourceID: "song1"}}})
+	e.hub.Publish(1, room.Snapshot{Now: &room.NowPlaying{Track: store.Track{Source: "yt", SourceID: "song1"}}})
 	if w := get(e.h, "/api/nd/stream/song1", e.play); w.Code != http.StatusNotFound {
 		t.Errorf("after change: %d", w.Code)
 	}

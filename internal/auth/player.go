@@ -12,9 +12,9 @@ import (
 )
 
 // CreatePlayer stores a new player and returns its token, which is shown once and never stored.
-func CreatePlayer(ctx context.Context, st *store.Store, name string, now time.Time) (int64, string, error) {
+func CreatePlayer(ctx context.Context, st *store.Store, name string, roomID int64, now time.Time) (int64, string, error) {
 	tok := randomToken()
-	id, err := st.CreatePlayer(ctx, name, HashToken(tok), now.Unix())
+	id, err := st.CreatePlayer(ctx, name, roomID, HashToken(tok), now.Unix())
 	return id, tok, err
 }
 

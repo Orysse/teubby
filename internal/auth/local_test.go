@@ -106,7 +106,7 @@ func errCode(w *httptest.ResponseRecorder) string {
 
 func (e *lenv) invite(t *testing.T, days int, maxUses *int) (int64, string) {
 	t.Helper()
-	id, tok, _, err := CreateInvite(context.Background(), e.st, "admin-sub", e.now, days, maxUses, "")
+	id, tok, _, err := CreateInvite(context.Background(), e.st, "admin-sub", e.now, days, maxUses, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

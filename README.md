@@ -1,12 +1,13 @@
 # teubby-back
 
-Teubby plays YouTube, SoundCloud and Navidrome tracks on the office room's screen and speakers. Everyone adds tracks from their phone or laptop by pasting a link or searching. Each person has their own queue, and the server takes one track from each queue in turn.
+Teubby plays YouTube, SoundCloud and Navidrome tracks on the screens and speakers of one or more rooms ("salles"). Everyone adds tracks from their phone or laptop by pasting a link or searching. In each room, each person has their own queue, and the server takes one track from each queue in turn.
 
-This repo is the **server** (Go, one binary, SQLite): the only source of truth for queues, rotation, votes and rights. It handles OIDC login, local accounts created from invite links, sessions, CSRF and player tokens. The pages (`/`, `/player`, `/player/login`, `/static/`) live in [teubby-front](https://github.com/Orysse/teubby-front); both images sit behind the same host and are path-routed.
+This repo is the **server** (Go, one binary, SQLite): the only source of truth for rooms, memberships, queues, rotation, votes and rights. It handles OIDC login, local accounts created from invite links, sessions, CSRF and player tokens. The pages (`/`, `/player`, `/player/login`, `/static/`) live in [teubby-front](https://github.com/Orysse/teubby-front); both images sit behind the same host and are path-routed.
 
-- **Player**: `/player`, full screen in Chromium (kiosk) on the room PC. It is the only sound output and plays through the official iframes (an `<audio>` element for Navidrome).
-- **Client**: `/`, on everyone's device. Queue, votes, what's playing, optional muted mirror.
-- Server and pages talk over WebSocket (`/ws/client`, `/ws/player`) and two small JSON endpoints (`/api/session`, `/api/prelogin`). The contract is in [docs/protocol.md](docs/protocol.md), the original design in [docs/designs/teubby.md](docs/designs/teubby.md) (it predates the front/back split).
+- **Rooms**: each room has its own kiosk player, queues, rotation, votes, pause and breaker, and its own members (`member` or `manager`). Global admins see and manage every room; people join a room through a room invite link (`/join-room#code=…`). See [Rooms](docs/protocol.md#rooms).
+- **Player**: `/player`, full screen in Chromium (kiosk) on a room's PC; one per room. It is the only sound output and plays through the official iframes (an `<audio>` element for Navidrome).
+- **Client**: `/`, on everyone's device. Room picker, queue, votes, what's playing, optional muted mirror.
+- Server and pages talk over WebSocket (`/ws/client`, `/ws/player`) and a few JSON endpoints (`/api/session`, `/api/prelogin`, `/api/rooms`, `/api/rooms/join`). The contract is in [docs/protocol.md](docs/protocol.md), the original design in [docs/designs/teubby.md](docs/designs/teubby.md) (it predates the front/back split).
 - `yt-dlp` is only used to search, to list YouTube playlists on import, and to read metadata when a track is added. If it breaks, adding stops but playback continues.
 - Navidrome (optional) is reached through its Subsonic API with a service account; the server proxies its audio (`/api/nd/stream/`, player only) and covers (`/api/nd/cover/`).
 
@@ -17,27 +18,34 @@ This repo is the **server** (Go, one binary, SQLite): the only source of truth f
 ## Kubernetes
 
 - **Routing** (HTTPRoute, same host as the front): `/ws/`, `/auth/`, `/api/`, `/healthz` and `POST /player/login` go to this service; everything else goes to teubby-front. The backend must accept WebSocket upgrades.
-- **Data**: mount a volume on `/data` (the image sets `TEUBBY_DB_PATH=/data/teubby.db`), writable by uid/gid 65534 (`fsGroup: 65534`). Run **one replica** (SQLite, and the room state lives in the process); use `strategy: Recreate`.
+- **Data**: mount a volume on `/data` (the image sets `TEUBBY_DB_PATH=/data/teubby.db`), writable by uid/gid 65534 (`fsGroup: 65534`). Run **one replica** (SQLite, and the rooms' state lives in the process); use `strategy: Recreate`.
 - **Backups**: `serve` writes `<db dir>/backups/teubby-YYYYMMDD.db` once a day (checked at startup and every hour) and keeps the 7 newest. Copy that directory off the volume if you want off-site copies.
 - **Secret**: mount the OIDC client secret as a file and point `TEUBBY_OIDC_CLIENT_SECRET_FILE` at it. The Pocket-ID client's callback URL is `https://<host>/auth/callback`.
 - **Proxies**: set `TEUBBY_TRUSTED_PROXIES` to the CIDR the gateway's Envoy connects from (the pod CIDR with Cilium), otherwise `X-Forwarded-For` is ignored and the login rate limits (player and local accounts) key on the proxy's IP.
-- **Probes**: `GET /healthz` (503 when the database is unreachable). The root filesystem can be read-only: the image only writes to `/tmp` (yt-dlp cache) and `/data`.
+- **Probes**: `GET /healthz` (503 when the database is unreachable). It names no room: `paused`, `player_stalled` and `consecutive_failures` report the worst room, `player_online` is true only when every room has its player connected. The root filesystem can be read-only: the image only writes to `/tmp` (yt-dlp cache) and `/data`.
 
-## Players (CLI via kubectl exec)
+## Players and rooms (CLI via kubectl exec)
 
 The CLI only needs `TEUBBY_DB_PATH`, which the container already has:
 
 ```sh
-kubectl exec -n teubby deploy/teubby-back -- teubby player create salle   # prints the token once
-kubectl exec -n teubby deploy/teubby-back -- teubby player list
-kubectl exec -n teubby deploy/teubby-back -- teubby player revoke <id>    # disconnects it within 5 s
+kubectl exec -n teubby deploy/teubby-back -- teubby room list                          # id, slug, name
+kubectl exec -n teubby deploy/teubby-back -- teubby player create salle                # room "default"; prints the token once
+kubectl exec -n teubby deploy/teubby-back -- teubby player create kiosk-b --room bb   # for room "bb"
+kubectl exec -n teubby deploy/teubby-back -- teubby player list                        # with each player's room
+kubectl exec -n teubby deploy/teubby-back -- teubby player revoke <id>                 # disconnects it within 5 s
 ```
 
-On the kiosk, open `https://<host>/player/login`, paste the token and submit. The session lasts 365 days.
+On the kiosk, open `https://<host>/player/login`, paste the token and submit. The session lasts 365 days. The token decides the room: there is one player per room, and a second player of the same room replaces the first.
+
+Rooms are created, renamed and deleted by global admins from the client page (`room.create`, `room.rename`, `room.delete`), who also name managers (`room.set_role`). Managers pause, resume, skip and clear queues in their room, create its invite links and remove its members. Deleting a room deletes its queues, history, invites, memberships and its player (create a new player for the kiosk); the last room cannot be deleted.
+
+- **Migration**: 007 creates the rooms tables, puts every existing queue, rotation slot, play, room state and player into room `default` ("Salle") and makes every existing user a member (`<db>.bak-6` is written first).
+- **New users**: an OIDC user who logs in after the migration belongs to no room until they open a room invite link (any manager or admin creates one with `room_invite.create`); the page shows the lobby only.
 
 ## Local accounts (invite links)
 
-For people without an account on the OIDC provider. An admin creates an invite from the client page (`invite.create` over the WebSocket: 1 to 90 days, optional maximum number of uses, a note) and sends the `https://<host>/join#code=…` link (the code sits in the fragment, so it never reaches a server or its logs; the page checks it with `POST /auth/local/invite`). It is shown once; the server stores only its SHA-256. The guest picks a username, a display name and a password, and gets a normal user session. Admins list and revoke invites (`invite.list`, `invite.revoke`) and list and delete local accounts (`account.list`, `account.delete`). Deleting an account removes its sessions, queue, folders and Spotify link, and disconnects it.
+For people without an account on the OIDC provider. An admin creates an invite from the client page (`invite.create` over the WebSocket: 1 to 90 days, optional maximum number of uses, a note, and optionally a room the new account joins) and sends the `https://<host>/join#code=…` link (the code sits in the fragment, so it never reaches a server or its logs; the page checks it with `POST /auth/local/invite`). It is shown once; the server stores only its SHA-256. The guest picks a username, a display name and a password, and gets a normal user session. Admins list and revoke invites (`invite.list`, `invite.revoke`) and list and delete local accounts (`account.list`, `account.delete`). Deleting an account removes its sessions, queue, folders and Spotify link, and disconnects it.
 
 - **Never admin**: a `local:` account is never admin, whatever `TEUBBY_ADMINS` says.
 - **Passwords**: argon2id (m=64 MiB, t=3, p=1), at most 2 hashes at once; when both slots stay busy for more than 2 s the answer is 503 `busy`. Passwords are 10 to 128 characters, not the username, not a common password; there are no composition rules.
@@ -124,7 +132,7 @@ The gain is read from Navidrome (OpenSubsonic `replayGain`) when a song is added
 ## "The music stopped"
 
 1. `curl https://teubby.example.com/healthz` and look at the fields:
-   - `paused: true`: an admin paused the room, or the breaker tripped after 3 failures. An admin resumes it from the client page.
+   - `paused: true`: a manager or admin paused a room, or its breaker tripped after 3 failures. A manager or admin resumes it from the client page (the logs say which room).
    - `player_online: false`: the kiosk is disconnected. Check the PC (`systemctl status cage-tty1` there) and the network. If the page says "remplacé", another player tab took over.
    - `player_stalled: true`: the kiosk tab is frozen. Restart it with `systemctl restart cage-tty1` on the PC.
    - `db_ok: false`: there is a disk or database problem (check the `/data` volume).

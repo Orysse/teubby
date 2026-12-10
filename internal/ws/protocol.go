@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"teubby/internal/store"
 	"teubby/internal/track"
 )
 
@@ -45,6 +46,8 @@ type MeView struct {
 	Sub             string `json:"sub"`
 	Name            string `json:"name"`
 	IsAdmin         bool   `json:"is_admin"`
+	Role            string `json:"role"`       // "member", "manager" or "admin" (global admin); empty for the player
+	CanManage       bool   `json:"can_manage"` // global admin or manager of this room
 	InRotation      bool   `json:"in_rotation"`
 	GraceRemainingS *int   `json:"grace_remaining_s,omitempty"`
 }
@@ -77,9 +80,11 @@ type VoteView struct {
 }
 
 type RoomView struct {
-	Paused        bool `json:"paused"`
-	PlayerOnline  bool `json:"player_online"`
-	PlayerStalled bool `json:"player_stalled"`
+	Slug          string `json:"slug"`
+	Name          string `json:"name"`
+	Paused        bool   `json:"paused"`
+	PlayerOnline  bool   `json:"player_online"`
+	PlayerStalled bool   `json:"player_stalled"`
 }
 
 type State struct {
@@ -171,6 +176,26 @@ type SpotifyPlaylists struct {
 	Playlists []track.SpotifyPlaylist `json:"playlists"`
 }
 
+// RoomsMsg lists the rooms the user may open: their memberships, or every
+// room for a global admin (role "admin" where not a member).
+type RoomsMsg struct {
+	Header
+	Rooms []store.UserRoom `json:"rooms"`
+}
+
+type MemberView struct {
+	Sub      string `json:"sub"`
+	Name     string `json:"name"`
+	Role     string `json:"role"`
+	JoinedAt int64  `json:"joined_at"`
+}
+
+type MembersMsg struct {
+	Header
+	RequestID string       `json:"request_id"`
+	Members   []MemberView `json:"members"`
+}
+
 type ErrorMsg struct {
 	Header
 	RequestID string `json:"request_id"`
@@ -207,7 +232,7 @@ type PlayCmd struct {
 	PlayID    string `json:"play_id"`
 }
 
-// BareCmd is leave, admin.pause and admin.resume.
+// BareCmd is leave, room.leave, admin.pause and admin.resume.
 type BareCmd struct {
 	Header
 	RequestID string `json:"request_id,omitempty"`
@@ -255,14 +280,35 @@ type InviteCreate struct {
 	Days      *int   `json:"days,omitempty"`
 	MaxUses   *int   `json:"max_uses"`
 	Note      string `json:"note,omitempty"`
+	Room      string `json:"room,omitempty"` // slug: registering also joins this room
 }
 
-// AdminCmd is invite.list, invite.revoke, account.list and account.delete (admin).
+// RoomInviteCreate is room_invite.create (manager), for the socket's room.
+type RoomInviteCreate struct {
+	Header
+	RequestID string `json:"request_id,omitempty"`
+	Days      *int   `json:"days,omitempty"`
+	MaxUses   *int   `json:"max_uses"`
+	Note      string `json:"note,omitempty"`
+}
+
+// RoomCmd is room.create, room.rename, room.delete, room.set_role and room.members (global admin).
+type RoomCmd struct {
+	Header
+	RequestID string `json:"request_id,omitempty"`
+	Slug      string `json:"slug"`
+	Name      string `json:"name,omitempty"`
+	Sub       string `json:"sub,omitempty"`
+	Role      string `json:"role,omitempty"`
+}
+
+// AdminCmd is invite.list, invite.revoke, account.list and account.delete (admin),
+// and room_invite.list, room_invite.revoke, member.list and member.remove (manager).
 type AdminCmd struct {
 	Header
 	RequestID string `json:"request_id,omitempty"`
-	ID        int64  `json:"id,omitempty"`  // invite.revoke
-	Sub       string `json:"sub,omitempty"` // account.delete
+	ID        int64  `json:"id,omitempty"`  // invite.revoke, room_invite.revoke
+	Sub       string `json:"sub,omitempty"` // account.delete, member.remove
 }
 
 type InviteCreated struct {
@@ -374,6 +420,17 @@ var clientTypes = map[string]func() any{
 	"invite.revoke":          func() any { return &AdminCmd{} },
 	"account.list":           func() any { return &AdminCmd{} },
 	"account.delete":         func() any { return &AdminCmd{} },
+	"room_invite.create":     func() any { return &RoomInviteCreate{} },
+	"room_invite.list":       func() any { return &AdminCmd{} },
+	"room_invite.revoke":     func() any { return &AdminCmd{} },
+	"member.list":            func() any { return &AdminCmd{} },
+	"member.remove":          func() any { return &AdminCmd{} },
+	"room.leave":             func() any { return &BareCmd{} },
+	"room.create":            func() any { return &RoomCmd{} },
+	"room.rename":            func() any { return &RoomCmd{} },
+	"room.delete":            func() any { return &RoomCmd{} },
+	"room.set_role":          func() any { return &RoomCmd{} },
+	"room.members":           func() any { return &RoomCmd{} },
 }
 
 var playerTypes = map[string]func() any{

@@ -19,7 +19,6 @@ import (
 
 	"teubby/internal/auth"
 	"teubby/internal/config"
-	"teubby/internal/room"
 	"teubby/internal/store"
 	"teubby/internal/track"
 	"teubby/internal/track/ndtest"
@@ -72,14 +71,10 @@ func newEnvCfg(t *testing.T, tweak func(*config.Config)) *env {
 	e := &env{st: st, now: time.Now()}
 	e.sess = &auth.Sessions{Store: st, Cfg: cfg, Now: func() time.Time { return e.now }}
 	e.hub = NewHub(cfg, st, e.sess, fakeResolver{})
-	r, err := room.New(context.Background(), cfg, st, e.hub, room.RealClock)
-	if err != nil {
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := e.hub.StartRooms(ctx); err != nil {
 		t.Fatal(err)
 	}
-	e.hub.Room = r
-	ctx, cancel := context.WithCancel(context.Background())
-	roomDone := make(chan struct{})
-	go func() { r.Run(ctx); close(roomDone) }()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /ws/client", e.hub.ServeClient)
 	mux.HandleFunc("GET /ws/player", e.hub.ServePlayer)
@@ -87,8 +82,8 @@ func newEnvCfg(t *testing.T, tweak func(*config.Config)) *env {
 	t.Cleanup(func() {
 		e.hub.CloseAll()
 		e.srv.Close()
+		e.hub.StopRooms()
 		cancel()
-		<-roomDone
 		st.Close()
 	})
 	return e
@@ -97,6 +92,9 @@ func newEnvCfg(t *testing.T, tweak func(*config.Config)) *env {
 func (e *env) userCookie(t *testing.T, sub string) *http.Cookie {
 	t.Helper()
 	if err := e.st.UpsertUser(context.Background(), store.User{Sub: sub, Name: "N-" + sub}, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.AddMember(context.Background(), 1, sub, 1); err != nil { // the default room
 		t.Fatal(err)
 	}
 	c, err := e.sess.NewUser(context.Background(), sub)
@@ -108,7 +106,7 @@ func (e *env) userCookie(t *testing.T, sub string) *http.Cookie {
 
 func (e *env) playerCookie(t *testing.T) (int64, *http.Cookie) {
 	t.Helper()
-	id, _, err := auth.CreatePlayer(context.Background(), e.st, "salle", e.now)
+	id, _, err := auth.CreatePlayer(context.Background(), e.st, "salle", 1, e.now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +211,7 @@ func TestOpenChecks(t *testing.T) {
 // proxy case, accepted because Origin matches the public origin exactly.
 func TestProxyHostAcceptedAndFullState(t *testing.T) {
 	e := newEnv(t)
-	c := e.mustDial(t, "/ws/client", e.userCookie(t, "alice"))
+	c := e.mustDial(t, "/ws/client?room=default", e.userCookie(t, "alice"))
 	st := readType(t, c, "state")
 	me := st["me"].(map[string]any)
 	if me["sub"] != "alice" || st["v"] != float64(1) || st["rotation"] == nil || st["my_queue"] == nil || st["room"] == nil {
@@ -223,7 +221,7 @@ func TestProxyHostAcceptedAndFullState(t *testing.T) {
 
 func TestQueueAddAndLongTrackNotice(t *testing.T) {
 	e := newEnv(t)
-	c := e.mustDial(t, "/ws/client", e.userCookie(t, "alice"))
+	c := e.mustDial(t, "/ws/client?room=default", e.userCookie(t, "alice"))
 	send(t, c, `{"v":1,"type":"queue.add","request_id":"r1","url":"https://youtu.be/dQw4w9WgXcQ"}`)
 	// state and notice may arrive in either order
 	var gotNotice, gotQueue bool
@@ -251,7 +249,7 @@ func TestQueueAddAndLongTrackNotice(t *testing.T) {
 
 func TestBadMessages(t *testing.T) {
 	e := newEnv(t)
-	c := e.mustDial(t, "/ws/client", e.userCookie(t, "alice"))
+	c := e.mustDial(t, "/ws/client?room=default", e.userCookie(t, "alice"))
 	send(t, c, `{"v":1,"type":"nope","request_id":"a"}`)
 	if m := readType(t, c, "error"); m["code"] != "bad_request" || m["request_id"] != "a" {
 		t.Fatalf("%v", m)
@@ -275,7 +273,7 @@ func TestBadMessages(t *testing.T) {
 
 func TestReadLimit(t *testing.T) {
 	e := newEnv(t)
-	c := e.mustDial(t, "/ws/client", e.userCookie(t, "alice"))
+	c := e.mustDial(t, "/ws/client?room=default", e.userCookie(t, "alice"))
 	c.Write(context.Background(), websocket.MessageText, []byte(`{"v":1,"type":"leave","x":"`+strings.Repeat("a", 17<<10)+`"}`))
 	if s := closeStatus(c, 5*time.Second); s != websocket.StatusMessageTooBig {
 		t.Fatalf("close %v", s)
@@ -284,7 +282,7 @@ func TestReadLimit(t *testing.T) {
 
 func TestRateLimit(t *testing.T) {
 	e := newEnv(t)
-	c := e.mustDial(t, "/ws/client", e.userCookie(t, "alice"))
+	c := e.mustDial(t, "/ws/client?room=default", e.userCookie(t, "alice"))
 	for i := 0; i < 15; i++ {
 		c.Write(context.Background(), websocket.MessageText, []byte(`{"v":1,"type":"nope"}`))
 	}
@@ -321,7 +319,7 @@ func TestRevokedPlayerClosed(t *testing.T) {
 
 func TestExpiredUserSessionClosed(t *testing.T) {
 	e := newEnv(t)
-	c := e.mustDial(t, "/ws/client", e.userCookie(t, "alice"))
+	c := e.mustDial(t, "/ws/client?room=default", e.userCookie(t, "alice"))
 	readType(t, c, "state")
 	e.now = e.now.Add(31 * 24 * time.Hour) // fake clock past the absolute expiry
 	e.hub.CheckSessions(context.Background())
@@ -334,7 +332,7 @@ func TestPlayerGetsPlay(t *testing.T) {
 	e := newEnv(t)
 	_, pc := e.playerCookie(t)
 	p := e.mustDial(t, "/ws/player", pc)
-	c := e.mustDial(t, "/ws/client", e.userCookie(t, "alice"))
+	c := e.mustDial(t, "/ws/client?room=default", e.userCookie(t, "alice"))
 	readType(t, c, "state")
 	send(t, p, `{"v":1,"type":"hello","status":"idle"}`)
 	send(t, c, `{"v":1,"type":"queue.add","request_id":"r","url":"https://youtu.be/dQw4w9WgXcQ"}`)
@@ -366,7 +364,7 @@ func TestDecode(t *testing.T) {
 
 func TestRotationNext(t *testing.T) {
 	e := newEnv(t)
-	c := e.mustDial(t, "/ws/client", e.userCookie(t, "alice"))
+	c := e.mustDial(t, "/ws/client?room=default", e.userCookie(t, "alice"))
 	readType(t, c, "state")
 	send(t, c, `{"v":1,"type":"queue.add","request_id":"1","url":"https://youtu.be/dQw4w9WgXcQ"}`)
 	for len(readType(t, c, "state")["my_queue"].([]any)) != 1 { // one add at a time per user
@@ -402,8 +400,8 @@ func TestFolders(t *testing.T) {
 		time.Sleep(150 * time.Millisecond)
 	}
 	e := newEnvCfg(t, func(c *config.Config) { c.MaxQueue = 2 })
-	c := e.mustDial(t, "/ws/client", e.userCookie(t, "alice"))
-	c2 := e.mustDial(t, "/ws/client", e.userCookie(t, "alice")) // second tab
+	c := e.mustDial(t, "/ws/client?room=default", e.userCookie(t, "alice"))
+	c2 := e.mustDial(t, "/ws/client?room=default", e.userCookie(t, "alice")) // second tab
 	if fs := readType(t, c, "folders")["folders"].([]any); len(fs) != 0 {
 		t.Fatalf("%v", fs)
 	}
@@ -473,7 +471,7 @@ func TestFolders(t *testing.T) {
 	}
 
 	// another user cannot touch alice's folder
-	b := e.mustDial(t, "/ws/client", e.userCookie(t, "bob"))
+	b := e.mustDial(t, "/ws/client?room=default", e.userCookie(t, "bob"))
 	for _, cmd := range []string{
 		`{"v":1,"type":"folder.rename","request_id":"x","folder_id":FID,"name":"Mine"}`,
 		`{"v":1,"type":"folder.delete","request_id":"x","folder_id":FID}`,
@@ -497,7 +495,7 @@ func itoa(n int64) string { return strconv.FormatInt(n, 10) }
 
 func TestSearchAndAddByKey(t *testing.T) {
 	e := newEnv(t)
-	c := e.mustDial(t, "/ws/client", e.userCookie(t, "alice"))
+	c := e.mustDial(t, "/ws/client?room=default", e.userCookie(t, "alice"))
 	readType(t, c, "state")
 	expectErr := func(msg, code string) {
 		t.Helper()
@@ -573,21 +571,21 @@ func TestPlayerGetsNDPlay(t *testing.T) {
 	e.hub.ND = track.NewNavidrome(ndtest.New(t).URL, ndtest.User, ndtest.Password)
 	_, pc := e.playerCookie(t)
 	p := e.mustDial(t, "/ws/player", pc)
-	c := e.mustDial(t, "/ws/client", e.userCookie(t, "alice"))
+	c := e.mustDial(t, "/ws/client?room=default", e.userCookie(t, "alice"))
 	readType(t, c, "state")
 	send(t, p, `{"v":1,"type":"hello","status":"idle"}`)
 	send(t, c, `{"v":1,"type":"queue.add","request_id":"r","track":"nd:song1"}`)
 	if m := readType(t, p, "play"); m["source"] != "nd" || m["source_id"] != "song1" || m["gain_db"] != -3.5 {
 		t.Fatalf("play %v", m)
 	}
-	if src, id := e.hub.Playing(); src != "nd" || id != "song1" {
+	if src, id := e.hub.Playing(1); src != "nd" || id != "song1" {
 		t.Fatalf("playing %s %s", src, id)
 	}
 }
 
 func TestSpotifyDisabled(t *testing.T) {
 	e := newEnv(t)
-	c := e.mustDial(t, "/ws/client", e.userCookie(t, "alice"))
+	c := e.mustDial(t, "/ws/client?room=default", e.userCookie(t, "alice"))
 	if m := readType(t, c, "spotify"); m["enabled"] != false || m["connected"] != false || m["name"] != "" {
 		t.Fatalf("%v", m)
 	}

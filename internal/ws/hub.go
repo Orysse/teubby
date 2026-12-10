@@ -31,6 +31,7 @@ const (
 
 	StatusReplaced = websocket.StatusCode(4001)
 	StatusRevoked  = websocket.StatusCode(4003)
+	StatusRemoved  = websocket.StatusCode(4004)
 )
 
 type Resolver interface {
@@ -38,7 +39,8 @@ type Resolver interface {
 	Search(ctx context.Context, source, query string) ([]store.Track, error)
 }
 
-// Hub owns the WebSocket connections. Room must be set before serving.
+// Hub owns the WebSocket connections and one room goroutine per room.
+// StartRooms must run before serving.
 type Hub struct {
 	Cfg      config.Config
 	Store    *store.Store
@@ -47,22 +49,26 @@ type Hub struct {
 	ND       *track.Navidrome     // nil: the nd source is disabled
 	Import   *track.Importer      // nil: playlist imports are disabled
 	SPLink   *auth.SpotifyConnect // nil: per-user Spotify connect is disabled
-	Room     *room.Room
+	Clock    room.Clock           // the rooms' clock
 	Now      func() time.Time
 
 	mu        sync.Mutex
+	bg        context.Context // parent of the room goroutines, set by StartRooms
+	rooms     map[int64]*roomRT
+	players   map[int64]*conn         // current player per room
+	snaps     map[int64]room.Snapshot // last snapshot per room
 	clients   map[*conn]bool
-	player    *conn
 	adding    map[string]bool       // subs with a queue.add or folder.add in flight
 	searching map[string]bool       // subs with a search in flight
 	imports   map[string]*importJob // running playlist import per sub
 	listing   map[string]bool       // subs with a spotify.playlists in flight
-	last      room.Snapshot
 	recent    recentCache
 }
 
 func NewHub(cfg config.Config, st *store.Store, sess *auth.Sessions, res Resolver) *Hub {
-	return &Hub{Cfg: cfg, Store: st, Sessions: sess, Resolver: res, Now: time.Now, clients: map[*conn]bool{}, adding: map[string]bool{}, searching: map[string]bool{}, imports: map[string]*importJob{}, listing: map[string]bool{}}
+	return &Hub{Cfg: cfg, Store: st, Sessions: sess, Resolver: res, Clock: room.RealClock, Now: time.Now,
+		rooms: map[int64]*roomRT{}, players: map[int64]*conn{}, snaps: map[int64]room.Snapshot{},
+		clients: map[*conn]bool{}, adding: map[string]bool{}, searching: map[string]bool{}, imports: map[string]*importJob{}, listing: map[string]bool{}}
 }
 
 type conn struct {
@@ -70,6 +76,8 @@ type conn struct {
 	send   chan []byte
 	kind   string
 	user   store.User // clients only
+	roomID int64      // client: 0 for a lobby socket; player: its room
+	role   string     // membership role in roomID, for display only (rights are reread per command); guarded by h.mu
 	idHash []byte
 	cancel context.CancelFunc
 }
@@ -78,12 +86,14 @@ func (c *conn) closeWith(code websocket.StatusCode, reason string) {
 	go c.ws.Close(code, reason) // Close waits for the peer's handshake: never block the caller
 }
 
-// revoke sends the 4003 close frame, then drops the socket after a second
-// instead of waiting 5 s for a peer that may ignore the handshake.
-func (c *conn) revoke(reason string) {
-	go c.ws.Close(StatusRevoked, reason)
+// shut sends a terminal close frame (4003, 4004), then drops the socket
+// after a second instead of waiting 5 s for a peer that may ignore the handshake.
+func (c *conn) shut(code websocket.StatusCode, reason string) {
+	go c.ws.Close(code, reason)
 	time.AfterFunc(time.Second, func() { c.ws.CloseNow() })
 }
+
+func (c *conn) revoke(reason string) { c.shut(StatusRevoked, reason) }
 
 // enqueue never blocks: a client too slow to drain 16 messages is dropped
 // and will get a full state when it reconnects.
@@ -104,7 +114,7 @@ func (h *Hub) ServeClient(w http.ResponseWriter, r *http.Request) { h.serve(w, r
 func (h *Hub) ServePlayer(w http.ResponseWriter, r *http.Request) { h.serve(w, r, auth.KindPlayer) }
 
 func (h *Hub) serve(w http.ResponseWriter, r *http.Request, kind string) {
-	// Order matters: session (401), then exact Origin (403), then Accept.
+	// Order matters: session (401), then exact Origin (403), then room (404), then Accept.
 	se, err := h.Sessions.FromRequest(r, kind)
 	if err != nil {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -120,6 +130,20 @@ func (h *Hub) serve(w http.ResponseWriter, r *http.Request, kind string) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
+		if slug := r.URL.Query().Get("room"); slug != "" {
+			// Unknown room and not a member: same query, same 404.
+			if c.roomID, c.role, err = h.roomAccess(r.Context(), c.user, slug); errors.Is(err, store.ErrNotFound) {
+				http.Error(w, "not found", http.StatusNotFound)
+				return
+			} else if err != nil {
+				slog.Error("ws: room access", "err", err)
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+				return
+			}
+		}
+	} else if c.roomID, err = h.Store.PlayerRoom(r.Context(), se.PlayerID); err != nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
 	}
 	// OriginPatterns: behind the proxy Host may differ from the public host;
 	// the exact Origin check above already ran.
@@ -130,9 +154,14 @@ func (h *Hub) serve(w http.ResponseWriter, r *http.Request, kind string) {
 	c.ws.SetReadLimit(readLimit)
 	ctx, cancel := context.WithCancel(r.Context())
 	c.cancel = cancel
-	h.register(c)
+	if !h.register(c) { // the room was deleted meanwhile
+		cancel()
+		c.ws.Close(StatusRevoked, "room deleted")
+		return
+	}
 	defer h.unregister(c)
 	if kind == auth.KindUser {
+		h.sendRoomsTo(ctx, c)
 		h.sendFolders(ctx, c.user.Sub, c)
 		h.sendImportProgress(c)
 		h.sendSpotify(ctx, c.user.Sub, c)
@@ -142,39 +171,50 @@ func (h *Hub) serve(w http.ResponseWriter, r *http.Request, kind string) {
 	h.readLoop(ctx, c)
 }
 
-func (h *Hub) register(c *conn) {
+// register adds c to its room (or the lobby). It fails if the room is gone.
+func (h *Hub) register(c *conn) bool {
 	h.mu.Lock()
+	rt := h.rooms[c.roomID]
+	if c.roomID != 0 && rt == nil {
+		h.mu.Unlock()
+		return false
+	}
 	if c.kind == auth.KindPlayer {
-		old := h.player
-		h.player = c
+		old := h.players[c.roomID]
+		h.players[c.roomID] = c
 		h.mu.Unlock()
 		if old != nil {
 			old.closeWith(StatusReplaced, "replaced")
 		}
-		slog.Info("player connected")
-		h.Room.Post(room.PlayerConnected{})
-		return
+		slog.Info("player connected", "room", c.roomID)
+		rt.room.Post(room.PlayerConnected{})
+		return true
 	}
 	h.clients[c] = true
 	h.mu.Unlock()
-	h.Room.Post(room.ClientConnected{Sub: c.user.Sub, Name: c.user.Name})
+	if rt != nil {
+		rt.room.Post(room.ClientConnected{Sub: c.user.Sub, Name: c.user.Name})
+	}
+	return true
 }
 
 func (h *Hub) unregister(c *conn) {
 	c.cancel() // a failed or cancelled Read already closed the socket
 	h.mu.Lock()
-	wasPlayer := c.kind == auth.KindPlayer && h.player == c
+	wasPlayer := c.kind == auth.KindPlayer && h.players[c.roomID] == c
 	if wasPlayer {
-		h.player = nil
+		delete(h.players, c.roomID)
 	}
 	delete(h.clients, c)
+	rt := h.rooms[c.roomID]
 	h.mu.Unlock()
 	switch {
+	case rt == nil: // lobby, or the room was deleted
 	case wasPlayer:
-		slog.Info("player disconnected")
-		h.Room.Post(room.PlayerDisconnected{})
+		slog.Info("player disconnected", "room", c.roomID)
+		rt.room.Post(room.PlayerDisconnected{})
 	case c.kind == auth.KindUser:
-		h.Room.Post(room.ClientDisconnected{Sub: c.user.Sub})
+		rt.room.Post(room.ClientDisconnected{Sub: c.user.Sub})
 	}
 }
 
@@ -250,29 +290,26 @@ func (h *Hub) readLoop(ctx context.Context, c *conn) {
 		if c.kind == auth.KindPlayer {
 			h.handlePlayer(ctx, c, msg)
 		} else {
-			h.handleClient(ctx, c, msg)
+			h.handleClient(ctx, c, msg, reqID)
 		}
 	}
 }
 
-func (h *Hub) handleClient(ctx context.Context, c *conn, msg any) {
+// handleClient runs the global commands from any socket, then the
+// room-scoped ones, which need a room socket and are checked against the
+// user's current role in that room (read from the database every time).
+func (h *Hub) handleClient(ctx context.Context, c *conn, msg any, reqID string) {
 	sub, isAdmin := c.user.Sub, auth.IsAdmin(h.Cfg, c.user) // recomputed from config for every command
-	var cmd room.Cmd
-	var reqID string
+	forbidden := func() { h.sendError(c, reqID, room.ErrForbidden) }
 	switch m := msg.(type) {
-	case *QueueAdd:
-		if (m.URL == "") == (m.Track == "") {
-			h.sendError(c, m.RequestID, ErrBadMessage)
-			return
-		}
-		h.exclusive(c, m.RequestID, h.adding, func() { h.add(ctx, c, m) })
-		return
 	case *Search:
 		h.search(ctx, c, m)
 		return
 	case *FolderCmd:
-		h.handleFolder(ctx, c, m)
-		return
+		if m.Type != "folder.to_queue" {
+			h.handleFolder(ctx, c, m)
+			return
+		}
 	case *PlaylistImport:
 		h.importPlaylist(c, m)
 		return
@@ -284,44 +321,106 @@ func (h *Hub) handleClient(ctx context.Context, c *conn, msg any) {
 		return
 	case *InviteCreate:
 		if !isAdmin {
-			h.sendError(c, m.RequestID, room.ErrForbidden)
+			forbidden()
 			return
 		}
 		h.createInvite(ctx, c, m)
 		return
-	case *AdminCmd:
+	case *RoomCmd:
 		if !isAdmin {
-			h.sendError(c, m.RequestID, room.ErrForbidden)
+			forbidden()
 			return
 		}
-		h.handleAdmin(ctx, c, m)
+		h.handleRoomCmd(ctx, c, m)
+		return
+	case *AdminCmd:
+		switch m.Type {
+		case "invite.list", "invite.revoke", "account.list", "account.delete":
+			if !isAdmin {
+				forbidden()
+				return
+			}
+			h.handleAdmin(ctx, c, m)
+			return
+		}
+	}
+
+	// Room-scoped from here on.
+	if c.roomID == 0 {
+		h.sendError(c, reqID, ErrBadMessage)
+		return
+	}
+	role, err := h.access(ctx, c.user, c.roomID)
+	if err != nil {
+		h.sendError(c, reqID, err)
+		return
+	}
+	if role == "" { // membership removed meanwhile; CheckSessions closes the socket
+		forbidden()
+		return
+	}
+	canManage := role == roleAdmin || role == store.RoleManager
+	rm := h.roomOf(c.roomID)
+	if rm == nil {
+		h.sendError(c, reqID, store.ErrNotFound)
+		return
+	}
+	var cmd room.Cmd
+	switch m := msg.(type) {
+	case *QueueAdd:
+		if (m.URL == "") == (m.Track == "") {
+			h.sendError(c, m.RequestID, ErrBadMessage)
+			return
+		}
+		h.exclusive(c, m.RequestID, h.adding, func() { h.add(ctx, c, m, isAdmin) })
+		return
+	case *FolderCmd: // folder.to_queue
+		h.folderToQueue(ctx, c, m, rm, isAdmin)
+		return
+	case *RoomInviteCreate:
+		if !canManage {
+			forbidden()
+			return
+		}
+		h.createRoomInvite(ctx, c, m)
+		return
+	case *AdminCmd: // room_invite.list/revoke, member.list/remove
+		if !canManage {
+			forbidden()
+			return
+		}
+		h.handleManage(ctx, c, m, role)
 		return
 	case *QueueRemove:
-		cmd, reqID = room.RemoveItem{Sub: sub, IsAdmin: isAdmin, ItemID: m.ItemID}, m.RequestID
+		cmd = room.RemoveItem{Sub: sub, IsAdmin: isAdmin, ItemID: m.ItemID}
 	case *PlayCmd:
-		reqID = m.RequestID
 		switch m.Type {
 		case "vote.skip":
 			cmd = room.VoteSkip{Sub: sub, PlayID: m.PlayID}
 		case "vote.unskip":
 			cmd = room.UnvoteSkip{Sub: sub, PlayID: m.PlayID}
 		default:
-			cmd = room.Skip{Sub: sub, IsAdmin: isAdmin, PlayID: m.PlayID}
+			cmd = room.Skip{Sub: sub, CanManage: canManage, PlayID: m.PlayID}
 		}
 	case *BareCmd:
-		reqID = m.RequestID
 		switch m.Type {
 		case "leave":
 			cmd = room.Leave{Sub: sub}
+		case "room.leave":
+			h.leaveRoom(ctx, c)
+			return
 		case "admin.pause":
-			cmd = room.AdminPause{IsAdmin: isAdmin}
+			cmd = room.AdminPause{CanManage: canManage}
 		default:
-			cmd = room.AdminResume{IsAdmin: isAdmin}
+			cmd = room.AdminResume{CanManage: canManage}
 		}
 	case *ClearQueue:
-		cmd, reqID = room.AdminClearQueue{IsAdmin: isAdmin, UserSub: m.UserSub}, m.RequestID
+		cmd = room.AdminClearQueue{CanManage: canManage, UserSub: m.UserSub}
+	default:
+		h.sendError(c, reqID, ErrBadMessage)
+		return
 	}
-	if err := h.Room.Do(ctx, cmd); err != nil {
+	if err := rm.Do(ctx, cmd); err != nil {
 		h.sendError(c, reqID, err)
 	}
 }
@@ -363,13 +462,20 @@ func (h *Hub) resolve(ctx context.Context, rawURL string) (store.Track, error) {
 	return t, nil
 }
 
-func (h *Hub) add(ctx context.Context, c *conn, m *QueueAdd) {
+// add resolves the track, then adds it to the socket's room; the room
+// rechecks the membership (unless isAdmin) since resolving can take 20 s.
+func (h *Hub) add(ctx context.Context, c *conn, m *QueueAdd, isAdmin bool) {
 	t, err := h.trackFor(ctx, m.URL, m.Track)
 	if err != nil {
 		h.sendError(c, m.RequestID, err)
 		return
 	}
-	if err := h.Room.Do(ctx, room.AddItem{Sub: c.user.Sub, Name: c.user.Name, Track: t}); err != nil {
+	rm := h.roomOf(c.roomID)
+	if rm == nil {
+		h.sendError(c, m.RequestID, store.ErrNotFound)
+		return
+	}
+	if err := rm.Do(ctx, room.AddItem{Sub: c.user.Sub, Name: c.user.Name, IsAdmin: isAdmin, Track: t}); err != nil {
 		h.sendError(c, m.RequestID, err)
 		return
 	}
@@ -380,11 +486,13 @@ func (h *Hub) add(ctx context.Context, c *conn, m *QueueAdd) {
 
 func (h *Hub) handlePlayer(ctx context.Context, c *conn, msg any) {
 	h.mu.Lock()
-	current := h.player == c
+	current := h.players[c.roomID] == c
+	rt := h.rooms[c.roomID]
 	h.mu.Unlock()
-	if !current {
-		return // replaced tab: its reports must not touch the room
+	if !current || rt == nil {
+		return // replaced tab or deleted room: its reports must not touch the room
 	}
+	rm := rt.room
 	var cmd room.Cmd
 	switch m := msg.(type) {
 	case *Hello:
@@ -395,7 +503,7 @@ func (h *Hub) handlePlayer(ctx context.Context, c *conn, msg any) {
 		cmd = room.PlayerHello{PlayID: m.PlayID, Status: m.Status, PositionS: m.PositionS}
 	case *PlayerEvent:
 		if m.Type != "started" {
-			h.Room.Post(room.PlayerEnded{PlayID: m.PlayID}) // terminal: must not be dropped by ErrBusy
+			rm.Post(room.PlayerEnded{PlayID: m.PlayID}) // terminal: must not be dropped by ErrBusy
 			return
 		}
 		cmd = room.PlayerStarted{PlayID: m.PlayID}
@@ -407,10 +515,10 @@ func (h *Hub) handlePlayer(ctx context.Context, c *conn, msg any) {
 			h.sendError(c, "", ErrBadMessage)
 			return
 		}
-		h.Room.Post(room.PlayerFailed{PlayID: m.PlayID, Code: code})
+		rm.Post(room.PlayerFailed{PlayID: m.PlayID, Code: code})
 		return
 	}
-	if err := h.Room.Do(ctx, cmd); err != nil {
+	if err := rm.Do(ctx, cmd); err != nil {
 		slog.Warn("ws: player command failed", "cmd", cmd, "err", err)
 		h.sendError(c, "", err)
 	}
@@ -460,6 +568,10 @@ var errorCodes = []struct {
 	{store.ErrFolderFull, "folder_full", "ce dossier est plein"},
 	{store.ErrNameTaken, "name_taken", "un dossier porte déjà ce nom"},
 	{store.ErrInvalidName, "invalid_name", "nom de dossier invalide (1 à 40 caractères, sans caractère de contrôle)"},
+	{store.ErrInvalidRoomName, "invalid_name", "nom de salle invalide (1 à 40 caractères, sans caractère de contrôle)"},
+	{store.ErrInvalidSlug, "invalid_slug", "identifiant de salle invalide (2 à 32 caractères a-z, 0-9 et -, ni réservé)"},
+	{store.ErrSlugTaken, "slug_taken", "une salle porte déjà cet identifiant"},
+	{store.ErrLastRoom, "last_room", "impossible de supprimer la dernière salle"},
 }
 
 func errorMsg(reqID string, err error) ErrorMsg {
@@ -473,18 +585,27 @@ func errorMsg(reqID string, err error) ErrorMsg {
 
 func (h *Hub) sendError(c *conn, reqID string, err error) { c.enqueue(errorMsg(reqID, err)) }
 
-// --- room.Hub ---
+// --- room output (room.Hub, through roomOut) ---
 
-func (h *Hub) Publish(s room.Snapshot) {
+// Publish stores a room's snapshot and sends each of its sockets its state.
+func (h *Hub) Publish(roomID int64, s room.Snapshot) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.last = s
+	h.snaps[roomID] = s
+	h.fanOut(roomID, s)
+}
+
+// fanOut sends the state of roomID to its sockets. Caller holds h.mu.
+func (h *Hub) fanOut(roomID int64, s room.Snapshot) {
+	rt := h.rooms[roomID]
 	for c := range h.clients {
-		c.enqueue(h.stateFor(c.user, s))
+		if c.roomID == roomID {
+			c.enqueue(h.stateFor(c.user, c.role, rt, s))
+		}
 	}
 	// The kiosk bar needs owner and next name; it gets the same view as an anonymous client.
-	if h.player != nil {
-		h.player.enqueue(h.stateFor(store.User{}, s))
+	if p := h.players[roomID]; p != nil {
+		p.enqueue(h.stateFor(store.User{}, "", rt, s))
 	}
 }
 
@@ -492,15 +613,23 @@ func trackView(t store.Track) TrackView {
 	return TrackView{t.Source, t.SourceID, t.Title, t.Uploader, t.DurationS, t.ThumbnailURL, t.CanonicalURL}
 }
 
-func (h *Hub) stateFor(u store.User, s room.Snapshot) State {
+// stateFor builds u's state; role is u's membership role (display only). rt may be nil in tests.
+func (h *Hub) stateFor(u store.User, role string, rt *roomRT, s room.Snapshot) State {
+	isAdmin := auth.IsAdmin(h.Cfg, u)
+	if isAdmin {
+		role = roleAdmin
+	}
 	st := State{
 		Header:     hdr("state"),
 		ServerTime: h.Now().UnixMilli(),
-		Me:         MeView{Sub: u.Sub, Name: u.Name, IsAdmin: auth.IsAdmin(h.Cfg, u)},
+		Me:         MeView{Sub: u.Sub, Name: u.Name, IsAdmin: isAdmin, Role: role, CanManage: isAdmin || role == store.RoleManager},
 		Rotation:   []RotationEntry{},
 		MyQueue:    []QueueEntry{},
 		Vote:       VoteView{Voters: []string{}, Threshold: s.VoteThreshold},
-		Room:       RoomView{s.Paused, s.PlayerOnline, s.PlayerStalled},
+		Room:       RoomView{Paused: s.Paused, PlayerOnline: s.PlayerOnline, PlayerStalled: s.PlayerStalled},
+	}
+	if rt != nil {
+		st.Room.Slug, st.Room.Name = rt.slug, rt.name
 	}
 	if g, ok := s.GraceRemaining[u.Sub]; ok {
 		secs := int(g.Seconds())
@@ -529,7 +658,7 @@ func (h *Hub) stateFor(u store.User, s room.Snapshot) State {
 	return st
 }
 
-func (h *Hub) SendPlayer(o room.PlayerOrder) {
+func (h *Hub) sendPlayer(roomID int64, o room.PlayerOrder) {
 	var msg any
 	switch o.Type {
 	case "play":
@@ -541,62 +670,61 @@ func (h *Hub) SendPlayer(o room.PlayerOrder) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.player != nil {
-		h.player.enqueue(msg)
+	if p := h.players[roomID]; p != nil {
+		p.enqueue(msg)
 	}
 }
 
-func (h *Hub) notify(n room.Notice, to func(store.User) bool) {
+func (h *Hub) notify(n room.Notice, to func(*conn) bool) {
 	msg := NoticeMsg{hdr("notice"), n.Level, n.Code, n.Message}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for c := range h.clients {
-		if to(c.user) {
+		if to(c) {
 			c.enqueue(msg)
 		}
 	}
 }
 
+// Notify sends a notice to every connection of sub, in any room or the lobby.
 func (h *Hub) Notify(sub string, n room.Notice) {
-	h.notify(n, func(u store.User) bool { return u.Sub == sub })
-}
-
-func (h *Hub) NotifyAdmins(n room.Notice) {
-	h.notify(n, func(u store.User) bool { return auth.IsAdmin(h.Cfg, u) })
+	h.notify(n, func(c *conn) bool { return c.user.Sub == sub })
 }
 
 // --- lifecycle ---
 
-// Health returns the player and breaker state from the last snapshot.
-func (h *Hub) Health() (paused, online, stalled bool, failures int) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.last.Paused, h.last.PlayerOnline, h.last.PlayerStalled, h.last.Failures
-}
-
 func (h *Hub) conns() []*conn {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	out := make([]*conn, 0, len(h.clients)+1)
+	out := make([]*conn, 0, len(h.clients)+len(h.players))
 	for c := range h.clients {
 		out = append(out, c)
 	}
-	if h.player != nil {
-		out = append(out, h.player)
+	for _, p := range h.players {
+		out = append(out, p)
 	}
 	return out
 }
 
 // CheckSessions closes (4003) every connection whose session was deleted,
-// expired or whose player was revoked, e.g. by the CLI in another process.
+// expired or whose player was revoked, e.g. by the CLI in another process,
+// and (4004) every room socket whose user lost access to the room.
 func (h *Hub) CheckSessions(ctx context.Context) {
 	for _, c := range h.conns() {
 		_, err := h.Sessions.Check(ctx, c.idHash, c.kind)
 		if errors.Is(err, auth.ErrNoSession) {
 			slog.Info("ws: session gone, closing", "kind", c.kind, "sub", c.user.Sub)
 			c.revoke("revoked")
+			continue
 		} else if err != nil {
 			slog.Warn("ws: session check failed", "err", err)
+			continue
+		}
+		if c.kind == auth.KindUser && c.roomID != 0 {
+			if role, err := h.access(ctx, c.user, c.roomID); err == nil && role == "" {
+				slog.Info("ws: room access gone, closing", "sub", c.user.Sub, "room", c.roomID)
+				c.shut(StatusRemoved, "removed")
+			}
 		}
 	}
 }

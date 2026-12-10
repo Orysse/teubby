@@ -46,20 +46,20 @@ func (r *Room) startNext() {
 	np.cur = c
 	err := r.persist(func(tx *store.Store) error {
 		ctx := context.Background()
-		popped, err := tx.PopQueueItem(ctx, sub)
+		popped, err := tx.PopQueueItem(ctx, r.id, sub)
 		if err != nil {
 			return err
 		}
 		if popped.ID != item.ID {
 			return errors.New("queue out of sync with database")
 		}
-		if err := tx.SetRotation(ctx, rot); err != nil {
+		if err := tx.SetRotation(ctx, r.id, rot); err != nil {
 			return err
 		}
-		if err := tx.InsertPlay(ctx, c.PlayID, item.Track.Key, sub, now.Unix()); err != nil {
+		if err := tx.InsertPlay(ctx, r.id, c.PlayID, item.Track.Key, sub, now.Unix()); err != nil {
 			return err
 		}
-		return tx.SaveRoom(ctx, np.row())
+		return tx.SaveRoom(ctx, r.id, np.row())
 	})
 	if err != nil {
 		return
@@ -69,7 +69,7 @@ func (r *Room) startNext() {
 	r.p = np
 	r.votes = newVotes(c.PlayID)
 	r.stalled = false
-	slog.Info("play", "play_id", c.PlayID, "sub", sub, "track", item.Track.Key)
+	slog.Info("play", "room", r.id, "play_id", c.PlayID, "sub", sub, "track", item.Track.Key)
 	r.sendPlay(c)
 }
 
@@ -90,7 +90,7 @@ func (r *Room) endCurrent(reason string, stop bool) error {
 		if err := tx.EndPlay(context.Background(), cur.PlayID, reason, now.Unix()); err != nil {
 			return err
 		}
-		return tx.SaveRoom(context.Background(), np.row())
+		return tx.SaveRoom(context.Background(), r.id, np.row())
 	})
 	if err != nil {
 		return err
@@ -103,7 +103,7 @@ func (r *Room) endCurrent(reason string, stop bool) error {
 		r.hub.SendPlayer(PlayerOrder{Type: "stop", PlayID: cur.PlayID})
 	}
 	if tripped {
-		slog.Warn("breaker tripped, room paused", "failures", np.failures)
+		slog.Warn("breaker tripped, room paused", "room", r.id, "failures", np.failures)
 		r.hub.NotifyAdmins(Notice{"error", "breaker_tripped", "trop d'échecs consécutifs, salle en pause"})
 	}
 	if !r.p.lastHello.IsZero() && now.Sub(r.p.lastHello) > r.cfg.PlayerReload {
@@ -128,7 +128,7 @@ func (r *Room) playerHello(c PlayerHello) error {
 		nc.Started, nc.sentAt, nc.lastProgressAt = false, now, now
 		np.cur = &nc
 	}
-	if err := r.persist(func(tx *store.Store) error { return tx.SaveRoom(context.Background(), np.row()) }); err != nil {
+	if err := r.persist(func(tx *store.Store) error { return tx.SaveRoom(context.Background(), r.id, np.row()) }); err != nil {
 		return err
 	}
 	r.p = np
@@ -155,7 +155,7 @@ func (r *Room) playerStarted(playID string) error {
 	nc := *cur
 	nc.Started, nc.lastProgressAt = true, r.clock.Now()
 	np.cur, np.failures = &nc, 0
-	if err := r.persist(func(tx *store.Store) error { return tx.SaveRoom(context.Background(), np.row()) }); err != nil {
+	if err := r.persist(func(tx *store.Store) error { return tx.SaveRoom(context.Background(), r.id, np.row()) }); err != nil {
 		return err
 	}
 	r.p = np
@@ -210,7 +210,7 @@ func (r *Room) tickPlayer() error {
 	}
 	if cur.Started && r.playerOnline && !r.stalled && now.Sub(cur.lastProgressAt) >= r.cfg.StallTimeout {
 		r.stalled = true
-		slog.Warn("player stalled", "play_id", cur.PlayID)
+		slog.Warn("player stalled", "room", r.id, "play_id", cur.PlayID)
 		r.hub.NotifyAdmins(Notice{"error", "player_stalled", "le lecteur ne donne plus de nouvelles"})
 	}
 	return nil
@@ -237,14 +237,14 @@ func (r *Room) startTimeout(cur *current) error {
 		}
 		if requeue {
 			var err error
-			if id, err = tx.PushFrontQueueItem(ctx, cur.Owner, cur.TrackKey, now.Unix()); err != nil {
+			if id, err = tx.PushFrontQueueItem(ctx, r.id, cur.Owner, cur.TrackKey, now.Unix()); err != nil {
 				return err
 			}
-			if err := tx.SetRotation(ctx, rot); err != nil {
+			if err := tx.SetRotation(ctx, r.id, rot); err != nil {
 				return err
 			}
 		}
-		return tx.SaveRoom(ctx, np.row())
+		return tx.SaveRoom(ctx, r.id, np.row())
 	})
 	if err != nil {
 		return err

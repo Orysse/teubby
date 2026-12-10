@@ -294,7 +294,7 @@ func TestSessionAbsoluteExpiry(t *testing.T) {
 
 func (e *env) playerToken(t *testing.T) (int64, string) {
 	t.Helper()
-	id, tok, err := CreatePlayer(context.Background(), e.st, "salle", e.now)
+	id, tok, err := CreatePlayer(context.Background(), e.st, "salle", 1, e.now)
 	if err != nil {
 		t.Fatal(err)
 	}

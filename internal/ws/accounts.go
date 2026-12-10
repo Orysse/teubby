@@ -10,27 +10,45 @@ import (
 
 	"teubby/internal/auth"
 	"teubby/internal/room"
+	"teubby/internal/store"
 )
+
+// inviteArgs checks invite.create and room_invite.create: days 1 to 90 (default
+// 7), max_uses null or 1 to 1000, note up to 60 characters without control characters.
+func inviteArgs(d, maxUses *int, note string) (int, string, bool) {
+	days := 7
+	if d != nil {
+		days = *d
+	}
+	note = strings.TrimSpace(note)
+	ok := days >= 1 && days <= 90 && (maxUses == nil || (*maxUses >= 1 && *maxUses <= 1000)) &&
+		utf8.RuneCountInString(note) <= 60 && strings.IndexFunc(note, unicode.IsControl) < 0
+	return days, note, ok
+}
 
 // createInvite runs invite.create (the caller checked admin rights).
 func (h *Hub) createInvite(ctx context.Context, c *conn, m *InviteCreate) {
-	days := 7
-	if m.Days != nil {
-		days = *m.Days
-	}
-	note := strings.TrimSpace(m.Note)
-	if days < 1 || days > 90 || (m.MaxUses != nil && (*m.MaxUses < 1 || *m.MaxUses > 1000)) ||
-		utf8.RuneCountInString(note) > 60 || strings.IndexFunc(note, unicode.IsControl) >= 0 {
+	days, note, ok := inviteArgs(m.Days, m.MaxUses, m.Note)
+	if !ok {
 		h.sendError(c, m.RequestID, ErrBadMessage)
 		return
 	}
-	id, tok, exp, err := auth.CreateInvite(ctx, h.Store, c.user.Sub, h.Now(), days, m.MaxUses, note)
+	var roomID int64
+	if m.Room != "" {
+		r, err := h.Store.RoomBySlug(ctx, m.Room)
+		if err != nil {
+			h.sendError(c, m.RequestID, err)
+			return
+		}
+		roomID = r.ID
+	}
+	id, tok, exp, err := auth.CreateInvite(ctx, h.Store, c.user.Sub, h.Now(), days, m.MaxUses, note, roomID)
 	if err != nil {
 		slog.Error("ws: create invite", "err", err)
 		h.sendError(c, m.RequestID, err)
 		return
 	}
-	slog.Info("invite created", "id", id, "by", c.user.Sub, "days", days)
+	slog.Info("invite created", "id", id, "by", c.user.Sub, "days", days, "room", roomID)
 	c.enqueue(InviteCreated{hdr("invite_created"), m.RequestID, id, h.Cfg.PublicOrigin + "/join#code=" + url.QueryEscape(tok), exp, m.MaxUses})
 }
 
@@ -64,11 +82,15 @@ func (h *Hub) sendInvites(ctx context.Context, c *conn, reqID string) {
 		h.sendError(c, reqID, err)
 		return
 	}
-	msg := InvitesMsg{hdr("invites"), reqID, make([]InviteView, 0, len(is))}
+	c.enqueue(invitesMsg("invites", reqID, is))
+}
+
+func invitesMsg(typ, reqID string, is []store.Invite) InvitesMsg {
+	msg := InvitesMsg{hdr(typ), reqID, make([]InviteView, 0, len(is))}
 	for _, i := range is {
 		msg.Invites = append(msg.Invites, InviteView{i.ID, i.CreatedByName, i.CreatedAt, i.ExpiresAt, i.MaxUses, i.Uses, i.RevokedAt != 0, i.Note})
 	}
-	c.enqueue(msg)
+	return msg
 }
 
 func (h *Hub) sendAccounts(ctx context.Context, c *conn, reqID string) {
@@ -87,7 +109,7 @@ func (h *Hub) sendAccounts(ctx context.Context, c *conn, reqID string) {
 // deleteAccount removes a local account and everything it owns. The users row
 // goes first (its cascade deletes the account, sessions, queue, rotation slot,
 // folders and Spotify link), so nothing the user still sends can be stored;
-// then the room drops it from memory as on a leave, and its sockets close 4003.
+// then every room drops it from memory as on a leave, and its sockets close 4003.
 func (h *Hub) deleteAccount(ctx context.Context, sub string) error {
 	if !auth.IsLocalSub(sub) {
 		return ErrBadMessage
@@ -105,7 +127,15 @@ func (h *Hub) deleteAccount(ctx context.Context, sub string) error {
 			slog.Warn("ws: spotify disconnect of deleted account", "sub", sub, "err", err)
 		}
 	}
-	h.Room.Post(room.Leave{Sub: sub}) // Post: never dropped by a busy room
+	h.mu.Lock()
+	rts := make([]*roomRT, 0, len(h.rooms))
+	for _, rt := range h.rooms {
+		rts = append(rts, rt)
+	}
+	h.mu.Unlock()
+	for _, rt := range rts {
+		rt.room.Post(room.Leave{Sub: sub}) // Post: never dropped by a busy room
+	}
 	for _, cn := range h.conns() {
 		if cn.kind == auth.KindUser && cn.user.Sub == sub {
 			cn.revoke("account deleted")

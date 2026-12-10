@@ -74,7 +74,7 @@ func TestPlaylistImport(t *testing.T) {
 	e := newEnvCfg(t, func(c *config.Config) { c.MaxFolderItems = 3 })
 	e.hub.Import = &track.Importer{YT: fakeResolver{}, DZ: track.NewDeezer(fakeDeezer(t).URL)}
 	cookie := e.userCookie(t, "alice")
-	c := e.mustDial(t, "/ws/client", cookie)
+	c := e.mustDial(t, "/ws/client?room=default", cookie)
 	readType(t, c, "folders")
 	cmd := func(msg string) {
 		t.Helper()
@@ -123,7 +123,7 @@ func TestPlaylistImport(t *testing.T) {
 	cmd(imp("https://www.deezer.com/playlist/3"))
 	job := readType(t, c, "import_progress")["job_id"].(string)
 	expectErr(imp("https://www.deezer.com/playlist/1"), "busy", "")
-	c2 := e.mustDial(t, "/ws/client", cookie) // a reconnecting page gets the running job back
+	c2 := e.mustDial(t, "/ws/client?room=default", cookie) // a reconnecting page gets the running job back
 	if p := readType(t, c2, "import_progress"); p["job_id"] != job || p["name"] != "Slow" {
 		t.Fatalf("resend: %v", p)
 	}
@@ -133,7 +133,7 @@ func TestPlaylistImport(t *testing.T) {
 		t.Fatalf("%v", d)
 	}
 	// once finished, a new connection gets no progress row
-	c3 := e.mustDial(t, "/ws/client", cookie)
+	c3 := e.mustDial(t, "/ws/client?room=default", cookie)
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	for {

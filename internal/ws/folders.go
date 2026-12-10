@@ -45,7 +45,8 @@ func (h *Hub) sendUser(sub string, msg any) {
 }
 
 // handleFolder runs folder.* commands. Folders are not room state: they go
-// straight to the store, filtered by user_sub. Only to_queue calls the room.
+// straight to the store, filtered by user_sub. folder.to_queue is room-scoped:
+// handleClient routes it to folderToQueue.
 func (h *Hub) handleFolder(ctx context.Context, c *conn, m *FolderCmd) {
 	sub := c.user.Sub
 	fail := func(err error) { h.sendError(c, m.RequestID, err) }
@@ -77,9 +78,6 @@ func (h *Hub) handleFolder(ctx context.Context, c *conn, m *FolderCmd) {
 			}
 		})
 		return
-	case "folder.to_queue":
-		h.folderToQueue(ctx, c, m)
-		return
 	}
 	if err != nil {
 		fail(err)
@@ -104,7 +102,12 @@ func (h *Hub) addToFolder(ctx context.Context, sub string, m *FolderCmd) error {
 	return nil
 }
 
-func (h *Hub) folderToQueue(ctx context.Context, c *conn, m *FolderCmd) {
+// folderToQueue adds folder tracks to the socket's room (rm).
+func (h *Hub) folderToQueue(ctx context.Context, c *conn, m *FolderCmd, rm *room.Room, isAdmin bool) {
+	if m.FolderID == 0 {
+		h.sendError(c, m.RequestID, ErrBadMessage)
+		return
+	}
 	fs, err := h.Store.Folders(ctx, c.user.Sub)
 	if err != nil {
 		h.sendError(c, m.RequestID, err)
@@ -122,7 +125,7 @@ func (h *Hub) folderToQueue(ctx context.Context, c *conn, m *FolderCmd) {
 		return
 	}
 	add := func(it store.FolderItem) error {
-		return h.Room.Do(ctx, room.AddItem{Sub: c.user.Sub, Name: c.user.Name, Track: it.Track})
+		return rm.Do(ctx, room.AddItem{Sub: c.user.Sub, Name: c.user.Name, IsAdmin: isAdmin, Track: it.Track})
 	}
 	if m.EntryID != 0 {
 		for _, it := range items {

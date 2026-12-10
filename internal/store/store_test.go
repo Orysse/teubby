@@ -42,7 +42,7 @@ func TestMigrateFreshAndIdempotent(t *testing.T) {
 	if _, err := os.Stat(path + ".bak-0"); err != nil {
 		t.Errorf("pre-migration backup missing: %v", err)
 	}
-	if _, err := s.LoadRoom(ctx); err != nil {
+	if _, err := s.LoadRoom(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -121,22 +121,22 @@ func TestQueueFIFOAndPushFront(t *testing.T) {
 	s := open(t)
 	seed(t, s)
 	for _, k := range []string{"yt:1", "yt:2"} {
-		if _, err := s.AddQueueItem(ctx, "a", k, 1); err != nil {
+		if _, err := s.AddQueueItem(ctx, 1, "a", k, 1); err != nil {
 			t.Fatal(err)
 		}
 	}
-	it, err := s.PopQueueItem(ctx, "a")
+	it, err := s.PopQueueItem(ctx, 1, "a")
 	if err != nil || it.Track.Key != "yt:1" {
 		t.Fatalf("pop = %+v %v", it, err)
 	}
-	if _, err := s.PushFrontQueueItem(ctx, "a", "yt:3", 1); err != nil {
+	if _, err := s.PushFrontQueueItem(ctx, 1, "a", "yt:3", 1); err != nil {
 		t.Fatal(err)
 	}
-	q, err := s.QueueOf(ctx, "a")
+	q, err := s.QueueOf(ctx, 1, "a")
 	if err != nil || len(q) != 2 || q[0].Track.Key != "yt:3" || q[1].Track.Key != "yt:2" {
 		t.Fatalf("queue = %+v %v", q, err)
 	}
-	if _, err := s.PopQueueItem(ctx, "nobody"); !errors.Is(err, ErrNotFound) {
+	if _, err := s.PopQueueItem(ctx, 1, "nobody"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("pop empty: %v", err)
 	}
 }
@@ -146,10 +146,10 @@ func TestTxRollback(t *testing.T) {
 	seed(t, s)
 	boom := errors.New("boom")
 	err := s.WithTx(ctx, func(tx *Store) error {
-		if _, err := tx.AddQueueItem(ctx, "a", "yt:1", 1); err != nil {
+		if _, err := tx.AddQueueItem(ctx, 1, "a", "yt:1", 1); err != nil {
 			return err
 		}
-		if err := tx.SetRotation(ctx, []string{"a"}); err != nil {
+		if err := tx.SetRotation(ctx, 1, []string{"a"}); err != nil {
 			return err
 		}
 		return boom
@@ -157,8 +157,8 @@ func TestTxRollback(t *testing.T) {
 	if !errors.Is(err, boom) {
 		t.Fatal(err)
 	}
-	q, _ := s.QueueOf(ctx, "a")
-	rot, _ := s.Rotation(ctx)
+	q, _ := s.QueueOf(ctx, 1, "a")
+	rot, _ := s.Rotation(ctx, 1)
 	if len(q) != 0 || len(rot) != 0 {
 		t.Fatalf("rollback failed: queue=%v rotation=%v", q, rot)
 	}
@@ -166,7 +166,7 @@ func TestTxRollback(t *testing.T) {
 
 func TestPlayersRevoke(t *testing.T) {
 	s := open(t)
-	id, err := s.CreatePlayer(ctx, "salle", []byte("tok"), 1)
+	id, err := s.CreatePlayer(ctx, "salle", 1, []byte("tok"), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +309,7 @@ func TestMigrate4KeepsReferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if q, err := s.QueueOf(ctx, "a"); err != nil || len(q) != 1 || q[0].Track.Title != "T" {
+	if q, err := s.QueueOf(ctx, 1, "a"); err != nil || len(q) != 1 || q[0].Track.Title != "T" {
 		t.Fatalf("queue %+v %v", q, err)
 	}
 	if rows, err := s.db.Query("PRAGMA foreign_key_check"); err != nil || rows.Next() {

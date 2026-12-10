@@ -110,6 +110,9 @@ func newEnv(t *testing.T) *env {
 		if err := st.UpsertUser(context.Background(), store.User{Sub: sub, Name: "name-" + sub}, 1); err != nil {
 			t.Fatal(err)
 		}
+		if err := st.AddMember(context.Background(), 1, sub, 1); err != nil {
+			t.Fatal(err)
+		}
 	}
 	e := &env{t: t, st: st, cfg: testConfig(), clock: &fakeClock{t: time.Unix(1_700_000_000, 0)}}
 	e.start()
@@ -124,7 +127,7 @@ func (e *env) start() {
 		<-e.room.done
 	}
 	e.hub = &fakeHub{}
-	r, err := New(context.Background(), e.cfg, e.st, e.hub, e.clock)
+	r, err := New(context.Background(), e.cfg, e.st, e.hub, e.clock, 1)
 	if err != nil {
 		e.t.Fatal(err)
 	}

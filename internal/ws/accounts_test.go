@@ -20,7 +20,7 @@ import (
 func (e *env) localUser(t *testing.T, username string) (string, *http.Cookie) {
 	t.Helper()
 	ctx := context.Background()
-	_, tok, _, err := auth.CreateInvite(ctx, e.st, "boss", e.now, 7, nil, "for "+username)
+	_, tok, _, err := auth.CreateInvite(ctx, e.st, "boss", e.now, 7, nil, "for "+username, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestAdminCommandsForbidden(t *testing.T) {
 	_, lc := e.localUser(t, "eve")
 	victim, _ := e.localUser(t, "victim")
 	for _, cookie := range []*http.Cookie{e.userCookie(t, "bob"), lc} {
-		c := e.mustDial(t, "/ws/client", cookie)
+		c := e.mustDial(t, "/ws/client?room=default", cookie)
 		if st := readType(t, c, "state"); st["me"].(map[string]any)["is_admin"] != false {
 			t.Fatal("non-admin shown as admin")
 		}
@@ -71,7 +71,7 @@ func TestAdminCommandsForbidden(t *testing.T) {
 
 func TestInviteCommands(t *testing.T) {
 	e := newEnvCfg(t, func(c *config.Config) { c.AdminSubs = map[string]bool{"boss": true} })
-	c := e.mustDial(t, "/ws/client", e.userCookie(t, "boss"))
+	c := e.mustDial(t, "/ws/client?room=default", e.userCookie(t, "boss"))
 	for _, bad := range []string{
 		`{"v":1,"type":"invite.create","request_id":"b","days":0,"max_uses":null}`,
 		`{"v":1,"type":"invite.create","request_id":"b","days":91,"max_uses":null}`,
@@ -128,14 +128,14 @@ func TestAccountDelete(t *testing.T) {
 	ctx := context.Background()
 	sub, lc := e.localUser(t, "zoe")
 	_, other := e.localUser(t, "other")
-	u := e.mustDial(t, "/ws/client", lc)
-	u2 := e.mustDial(t, "/ws/client", lc) // second tab
+	u := e.mustDial(t, "/ws/client?room=default", lc)
+	u2 := e.mustDial(t, "/ws/client?room=default", lc) // second tab
 	paced(t, u, `{"v":1,"type":"queue.add","request_id":"q","url":"https://youtu.be/dQw4w9WgXcQ"}`)
 	paced(t, u, `{"v":1,"type":"folder.create","request_id":"f","name":"Mine"}`)
 	if err := e.st.UpsertSpotifyLink(ctx, sub, store.SpotifyLink{RefreshEnc: []byte("x"), SpotifyID: "s"}, 1); err != nil {
 		t.Fatal(err)
 	}
-	admin := e.mustDial(t, "/ws/client", e.userCookie(t, "boss"))
+	admin := e.mustDial(t, "/ws/client?room=default", e.userCookie(t, "boss"))
 	inRotation := func(st map[string]any) bool {
 		for _, r := range st["rotation"].([]any) {
 			if r.(map[string]any)["sub"] == sub {
@@ -171,7 +171,7 @@ func TestAccountDelete(t *testing.T) {
 	if _, err := e.sess.Check(ctx, auth.HashToken(lc.Value), auth.KindUser); err == nil {
 		t.Fatal("session survived")
 	}
-	if q, _ := e.st.QueueOf(ctx, sub); len(q) != 0 {
+	if q, _ := e.st.QueueOf(ctx, 1, sub); len(q) != 0 {
 		t.Fatalf("queue %v", q)
 	}
 	if fs, _ := e.st.Folders(ctx, sub); len(fs) != 0 {
@@ -180,14 +180,14 @@ func TestAccountDelete(t *testing.T) {
 	if _, err := e.st.SpotifyLink(ctx, sub); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("spotify link: %v", err)
 	}
-	if rot, _ := e.st.Rotation(ctx); len(rot) != 0 {
+	if rot, _ := e.st.Rotation(ctx, 1); len(rot) != 0 {
 		t.Fatalf("rotation %v", rot)
 	}
 	// the other local account is untouched; a deleted session cannot reconnect
 	if _, err := e.sess.Check(ctx, auth.HashToken(other.Value), auth.KindUser); err != nil {
 		t.Fatal("other account's session deleted")
 	}
-	if _, resp, err := e.dial("/ws/client", lc, origin); err == nil || status(resp) != http.StatusUnauthorized {
+	if _, resp, err := e.dial("/ws/client?room=default", lc, origin); err == nil || status(resp) != http.StatusUnauthorized {
 		t.Fatalf("reconnect: %d", status(resp))
 	}
 	paced(t, admin, `{"v":1,"type":"account.delete","request_id":"d2","sub":"`+sub+`"}`)

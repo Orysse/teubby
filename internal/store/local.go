@@ -125,7 +125,8 @@ func (s *Store) ValidInvite(ctx context.Context, tokenHash []byte, now int64) (i
 func (s *Store) RegisterLocal(ctx context.Context, tokenHash []byte, a LocalAccount, displayName string, now int64) error {
 	return s.WithTx(ctx, func(tx *Store) error {
 		var inviteID int64
-		err := tx.q.QueryRowContext(ctx, `UPDATE invites SET uses = uses + 1 WHERE `+validInvite+` RETURNING id`, tokenHash, now).Scan(&inviteID)
+		var roomID sql.NullInt64
+		err := tx.q.QueryRowContext(ctx, `UPDATE invites SET uses = uses + 1 WHERE `+validInvite+` RETURNING id, room_id`, tokenHash, now).Scan(&inviteID, &roomID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrInvalidInvite
 		} else if err != nil {
@@ -146,7 +147,10 @@ func (s *Store) RegisterLocal(ctx context.Context, tokenHash []byte, a LocalAcco
 		}
 		_, err = tx.q.ExecContext(ctx, `INSERT INTO local_accounts (sub, username, password_hash, created_at, updated_at, invite_id)
 			VALUES (?, ?, ?, ?, ?, ?)`, a.Sub, a.Username, a.PasswordHash, now, now, inviteID)
-		return err
+		if err != nil || !roomID.Valid { // room_id is set null when the room is deleted
+			return err
+		}
+		return tx.AddMember(ctx, roomID.Int64, a.Sub, now)
 	})
 }
 
@@ -175,9 +179,11 @@ func (s *Store) DeleteLocalUser(ctx context.Context, sub string) error {
 	return mustAffect(s.q.ExecContext(ctx, `DELETE FROM users WHERE sub = ? AND sub IN (SELECT sub FROM local_accounts)`, sub))
 }
 
-func (s *Store) CreateInvite(ctx context.Context, tokenHash []byte, createdBy string, now, expiresAt int64, maxUses *int, note string) (int64, error) {
-	res, err := s.q.ExecContext(ctx, `INSERT INTO invites (token_hash, created_by, created_at, expires_at, max_uses, note) VALUES (?, ?, ?, ?, ?, ?)`,
-		tokenHash, createdBy, now, expiresAt, maxUses, sql.NullString{String: note, Valid: note != ""})
+// CreateInvite stores an account invite; roomID 0 means no room, otherwise
+// registering through it also joins that room.
+func (s *Store) CreateInvite(ctx context.Context, tokenHash []byte, createdBy string, now, expiresAt int64, maxUses *int, note string, roomID int64) (int64, error) {
+	res, err := s.q.ExecContext(ctx, `INSERT INTO invites (token_hash, created_by, created_at, expires_at, max_uses, note, room_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		tokenHash, createdBy, now, expiresAt, maxUses, sql.NullString{String: note, Valid: note != ""}, sql.NullInt64{Int64: roomID, Valid: roomID != 0})
 	if err != nil {
 		return 0, err
 	}
@@ -189,8 +195,11 @@ func (s *Store) RevokeInvite(ctx context.Context, id, now int64) error {
 }
 
 func (s *Store) ListInvites(ctx context.Context) ([]Invite, error) {
-	rows, err := s.q.QueryContext(ctx, `SELECT i.id, i.created_by, COALESCE(u.display_name, i.created_by), i.created_at, i.expires_at,
-		i.max_uses, i.uses, i.revoked_at, COALESCE(i.note, '') FROM invites i LEFT JOIN users u ON u.sub = i.created_by ORDER BY i.id DESC`)
+	return scanInvites(s.q.QueryContext(ctx, `SELECT i.id, i.created_by, COALESCE(u.display_name, i.created_by), i.created_at, i.expires_at,
+		i.max_uses, i.uses, i.revoked_at, COALESCE(i.note, '') FROM invites i LEFT JOIN users u ON u.sub = i.created_by ORDER BY i.id DESC`))
+}
+
+func scanInvites(rows *sql.Rows, err error) ([]Invite, error) {
 	if err != nil {
 		return nil, err
 	}

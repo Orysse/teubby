@@ -51,6 +51,9 @@ func New(d Deps) http.Handler {
 		mux.HandleFunc("GET /auth/spotify/login", d.Spotify.Login)
 		mux.HandleFunc("GET /auth/spotify/callback", d.Spotify.Callback)
 	}
+	mux.Handle("GET /api/rooms", d.Sessions.RequireUser(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { listRooms(w, r, d) })))
+	joinLim := auth.NewLimiterN(10, time.Minute)
+	mux.HandleFunc("POST /api/rooms/join", func(w http.ResponseWriter, r *http.Request) { joinRoom(w, r, d, joinLim) })
 	mux.HandleFunc("GET /ws/client", d.Hub.ServeClient)
 	mux.HandleFunc("GET /ws/player", d.Hub.ServePlayer)
 	mux.Handle("GET /api/nd/stream/{id}", d.Sessions.RequirePlayer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { ndStream(w, r, d) })))
@@ -75,7 +78,14 @@ func session(w http.ResponseWriter, r *http.Request, s *auth.Sessions) {
 			return
 		}
 		if kind == auth.KindUser {
-			res := map[string]any{"kind": kind, "csrf": auth.CSRFToken(se), "local": false}
+			u, err := s.Store.User(r.Context(), se.UserSub)
+			if err != nil {
+				slog.Error("api session", "err", err)
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "unavailable"})
+				return
+			}
+			// Same IsAdmin as the WebSocket commands: false for local accounts.
+			res := map[string]any{"kind": kind, "csrf": auth.CSRFToken(se), "local": false, "is_admin": auth.IsAdmin(s.Cfg, u)}
 			if auth.IsLocalSub(se.UserSub) {
 				a, err := s.Store.LocalAccountBySub(r.Context(), se.UserSub)
 				if err != nil {
@@ -118,7 +128,7 @@ func headers(next http.Handler) http.Handler {
 func healthz(w http.ResponseWriter, r *http.Request, d Deps) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	_, err := d.Store.LoadRoom(ctx)
+	_, err := d.Store.ListRooms(ctx)
 	paused, online, stalled, failures := d.Hub.Health()
 	res := map[string]any{"ok": err == nil, "db_ok": err == nil, "paused": paused, "player_online": online,
 		"player_stalled": stalled, "consecutive_failures": failures}

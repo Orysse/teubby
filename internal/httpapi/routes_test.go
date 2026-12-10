@@ -24,7 +24,7 @@ func newHandler(t *testing.T) (http.Handler, *auth.Sessions) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	cfg := config.Config{PublicOrigin: "https://teubby.example", PublicHost: "teubby.example"}
+	cfg := config.Config{PublicOrigin: "https://teubby.example", PublicHost: "teubby.example", AdminSubs: map[string]bool{"boss": true}}
 	sess := &auth.Sessions{Store: st, Cfg: cfg, Now: time.Now}
 	// OIDC stays nil: discovery needs a provider and its routes are covered in internal/auth.
 	return New(Deps{Cfg: cfg, Store: st, Sessions: sess, PlayerLogin: &auth.PlayerLogin{Sessions: sess, Limiter: auth.NewLimiter()}, Local: auth.NewLocal(sess, nil),
@@ -91,9 +91,13 @@ func TestAPISession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	check("user", get(h, "/api/session", uc), 200, map[string]any{"kind": "user", "csrf": auth.CSRFToken(se), "local": false})
+	check("user", get(h, "/api/session", uc), 200, map[string]any{"kind": "user", "csrf": auth.CSRFToken(se), "local": false, "is_admin": false})
+	sess.Store.UpsertUser(ctx, store.User{Sub: "boss", Name: "B"}, 1)
+	bc, _ := sess.NewUser(ctx, "boss")
+	bs, _ := sess.FromRequest(withCookie(bc), auth.KindUser)
+	check("admin", get(h, "/api/session", bc), 200, map[string]any{"kind": "user", "csrf": auth.CSRFToken(bs), "local": false, "is_admin": true})
 
-	id, _, _ := auth.CreatePlayer(ctx, sess.Store, "salle", time.Now())
+	id, _, _ := auth.CreatePlayer(ctx, sess.Store, "salle", 1, time.Now())
 	pc, _ := sess.NewPlayer(ctx, id)
 	check("player", get(h, "/api/session", pc), 200, map[string]any{"kind": "player"})
 	// A player cookie sent under the user cookie name is not a user session.
@@ -108,7 +112,7 @@ func withCookie(c *http.Cookie) *http.Request {
 
 func TestPreloginRoundTrip(t *testing.T) {
 	h, sess := newHandler(t)
-	_, tok, err := auth.CreatePlayer(context.Background(), sess.Store, "salle", time.Now())
+	_, tok, err := auth.CreatePlayer(context.Background(), sess.Store, "salle", 1, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +202,7 @@ func TestLocalAccountRoundTrip(t *testing.T) {
 	if w.Code != 200 || pre == nil || pre.Value != body.CSRF || pre.Path != "/auth/local" || !pre.HttpOnly || !pre.Secure || pre.SameSite != http.SameSiteStrictMode {
 		t.Fatalf("prelogin local: %d %+v", w.Code, pre)
 	}
-	_, code, _, err := auth.CreateInvite(ctx, sess.Store, "admin", time.Now(), 7, nil, "")
+	_, code, _, err := auth.CreateInvite(ctx, sess.Store, "admin", time.Now(), 7, nil, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +231,7 @@ func TestLocalAccountRoundTrip(t *testing.T) {
 	if rw.Code != http.StatusCreated || uc == nil {
 		t.Fatalf("register: %d %s", rw.Code, rw.Body)
 	}
-	if w := get(h, "/api/session", uc); w.Code != 200 || !strings.Contains(w.Body.String(), `"local":true`) || !strings.Contains(w.Body.String(), `"username":"zoe"`) {
+	if w := get(h, "/api/session", uc); w.Code != 200 || !strings.Contains(w.Body.String(), `"local":true`) || !strings.Contains(w.Body.String(), `"username":"zoe"`) || !strings.Contains(w.Body.String(), `"is_admin":false`) {
 		t.Fatalf("session: %d %s", w.Code, w.Body)
 	}
 	// the other local routes are mounted (403/401 without CSRF or session, not 404/405)

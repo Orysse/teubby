@@ -18,13 +18,12 @@ import (
 	"teubby/internal/auth"
 	"teubby/internal/config"
 	"teubby/internal/httpapi"
-	"teubby/internal/room"
 	"teubby/internal/store"
 	"teubby/internal/track"
 	"teubby/internal/ws"
 )
 
-const usage = `usage: teubby [serve | migrate | backup <dir> | player create <name> | player revoke <id> | player list]`
+const usage = `usage: teubby [serve | migrate | backup <dir> | player create <name> [--room <slug>] | player revoke <id> | player list | room list]`
 
 func main() {
 	if err := run(context.Background(), os.Args[1:]); err != nil {
@@ -55,6 +54,17 @@ func run(ctx context.Context, args []string) error {
 		})
 	case cmd == "player" && len(args) > 0:
 		return playerCmd(ctx, args)
+	case cmd == "room" && len(args) == 1 && args[0] == "list":
+		return withStore(ctx, func(_ config.Config, st *store.Store) error {
+			rs, err := st.ListRooms(ctx)
+			if err != nil {
+				return err
+			}
+			for _, r := range rs {
+				fmt.Printf("%d\t%s\t%s\tcreated %s\n", r.ID, r.Slug, r.Name, time.Unix(r.CreatedAt, 0).Format(time.DateTime))
+			}
+			return nil
+		})
 	}
 	return errors.New(usage)
 }
@@ -75,12 +85,23 @@ func withStore(ctx context.Context, fn func(config.Config, *store.Store) error) 
 func playerCmd(ctx context.Context, args []string) error {
 	return withStore(ctx, func(_ config.Config, st *store.Store) error {
 		switch {
-		case args[0] == "create" && len(args) == 2:
-			id, tok, err := auth.CreatePlayer(ctx, st, args[1], time.Now())
+		case args[0] == "create" && (len(args) == 2 || len(args) == 4):
+			name, slug := args[1], "default"
+			if len(args) == 4 {
+				if args[2] != "--room" {
+					return errors.New(usage)
+				}
+				slug = args[3]
+			}
+			r, err := st.RoomBySlug(ctx, slug)
+			if err != nil {
+				return fmt.Errorf("room %q: %w", slug, err)
+			}
+			id, tok, err := auth.CreatePlayer(ctx, st, name, r.ID, time.Now())
 			if err != nil {
 				return err
 			}
-			fmt.Printf("player %d created. Token (shown once, paste it on /player/login):\n%s\n", id, tok)
+			fmt.Printf("player %d created for room %s. Token (shown once, paste it on /player/login):\n%s\n", id, r.Slug, tok)
 			return nil
 		case args[0] == "revoke" && len(args) == 2:
 			id, err := strconv.ParseInt(args[1], 10, 64)
@@ -102,7 +123,7 @@ func playerCmd(ctx context.Context, args []string) error {
 				if p.RevokedAt != 0 {
 					state = "revoked " + time.Unix(p.RevokedAt, 0).Format(time.DateTime)
 				}
-				fmt.Printf("%d\t%s\tcreated %s\t%s\n", p.ID, p.Name, time.Unix(p.CreatedAt, 0).Format(time.DateTime), state)
+				fmt.Printf("%d\t%s\troom %s\tcreated %s\t%s\n", p.ID, p.Name, p.RoomSlug, time.Unix(p.CreatedAt, 0).Format(time.DateTime), state)
 			}
 			return nil
 		}
@@ -144,11 +165,6 @@ func serve(ctx context.Context) error {
 		hub.ND.DefaultGainDB = cfg.NDDefaultGainDB
 	}
 	sess.OnLogout = hub.CloseSession
-	rm, err := room.New(ctx, cfg, st, hub, room.RealClock)
-	if err != nil {
-		return err
-	}
-	hub.Room = rm
 
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
@@ -160,8 +176,10 @@ func serve(ctx context.Context) error {
 	}
 
 	bg, stopBg := context.WithCancel(context.Background())
-	roomDone := make(chan struct{})
-	go func() { rm.Run(bg); close(roomDone) }()
+	defer stopBg()
+	if err := hub.StartRooms(bg); err != nil {
+		return err
+	}
 	go hub.Run(bg)
 	go maintain(bg, st, cfg.PlaysRetention, filepath.Join(filepath.Dir(cfg.DBPath), "backups"))
 
@@ -176,13 +194,13 @@ func serve(ctx context.Context) error {
 	case <-sig.Done():
 		slog.Info("shutting down")
 	}
-	// Order: stop HTTP, close WebSockets (1001), stop the room, then the DB (deferred).
+	// Order: stop HTTP, close WebSockets (1001), stop the rooms, then the DB (deferred).
 	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	srv.Shutdown(sctx)
 	hub.CloseAll()
+	hub.StopRooms()
 	stopBg()
-	<-roomDone
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}

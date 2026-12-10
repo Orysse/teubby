@@ -141,13 +141,3 @@ func (h *Hub) NDCover(ctx context.Context, id string) (string, bool) {
 	t, err := h.Store.Track(ctx, "nd:"+id)
 	return t.CoverID, err == nil && t.CoverID != ""
 }
-
-// Playing returns the source and source id of the current track in the last snapshot.
-func (h *Hub) Playing() (source, id string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if n := h.last.Now; n != nil {
-		return n.Track.Source, n.Track.SourceID
-	}
-	return "", ""
-}

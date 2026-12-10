@@ -51,6 +51,8 @@ type Session struct {
 type Player struct {
 	ID        int64
 	Name      string
+	RoomID    int64
+	RoomSlug  string // ListPlayers only
 	CreatedAt int64
 	RevokedAt int64 // 0 if active
 }
@@ -217,8 +219,8 @@ func (s *Store) PurgeExpiredSessions(ctx context.Context, now int64) error {
 
 // --- players ---
 
-func (s *Store) CreatePlayer(ctx context.Context, name string, tokenHash []byte, now int64) (int64, error) {
-	res, err := s.q.ExecContext(ctx, `INSERT INTO players (name, token_hash, created_at) VALUES (?, ?, ?)`, name, tokenHash, now)
+func (s *Store) CreatePlayer(ctx context.Context, name string, roomID int64, tokenHash []byte, now int64) (int64, error) {
+	res, err := s.q.ExecContext(ctx, `INSERT INTO players (name, token_hash, created_at, room_id) VALUES (?, ?, ?, ?)`, name, tokenHash, now, roomID)
 	if err != nil {
 		return 0, err
 	}
@@ -228,10 +230,17 @@ func (s *Store) CreatePlayer(ctx context.Context, name string, tokenHash []byte,
 func (s *Store) PlayerByTokenHash(ctx context.Context, h []byte) (Player, error) {
 	var p Player
 	var rev sql.NullInt64
-	err := s.q.QueryRowContext(ctx, `SELECT id, name, created_at, revoked_at FROM players WHERE token_hash = ?`, h).
-		Scan(&p.ID, &p.Name, &p.CreatedAt, &rev)
+	err := s.q.QueryRowContext(ctx, `SELECT id, name, created_at, revoked_at, room_id FROM players WHERE token_hash = ?`, h).
+		Scan(&p.ID, &p.Name, &p.CreatedAt, &rev, &p.RoomID)
 	p.RevokedAt = rev.Int64
 	return p, notFound(err)
+}
+
+// PlayerRoom returns the room of an active player, ErrNotFound if it is revoked or missing.
+func (s *Store) PlayerRoom(ctx context.Context, id int64) (int64, error) {
+	var room int64
+	err := s.q.QueryRowContext(ctx, `SELECT room_id FROM players WHERE id = ? AND revoked_at IS NULL`, id).Scan(&room)
+	return room, notFound(err)
 }
 
 // PlayerRevoked reports true if the player is revoked or does not exist.
@@ -256,7 +265,8 @@ func (s *Store) RevokePlayer(ctx context.Context, id int64, now int64) error {
 }
 
 func (s *Store) ListPlayers(ctx context.Context) ([]Player, error) {
-	rows, err := s.q.QueryContext(ctx, `SELECT id, name, created_at, revoked_at FROM players ORDER BY id`)
+	rows, err := s.q.QueryContext(ctx, `SELECT p.id, p.name, p.created_at, p.revoked_at, p.room_id, r.slug
+		FROM players p JOIN rooms r ON r.id = p.room_id ORDER BY p.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -265,7 +275,7 @@ func (s *Store) ListPlayers(ctx context.Context) ([]Player, error) {
 	for rows.Next() {
 		var p Player
 		var rev sql.NullInt64
-		if err := rows.Scan(&p.ID, &p.Name, &p.CreatedAt, &rev); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.CreatedAt, &rev, &p.RoomID, &p.RoomSlug); err != nil {
 			return nil, err
 		}
 		p.RevokedAt = rev.Int64
@@ -299,12 +309,12 @@ func (s *Store) Track(ctx context.Context, key string) (Track, error) {
 	return t, notFound(err)
 }
 
-// --- queues ---
+// --- queues (per room) ---
 
-func (s *Store) AddQueueItem(ctx context.Context, sub, trackKey string, now int64) (int64, error) {
-	res, err := s.q.ExecContext(ctx, `INSERT INTO queue_items (user_sub, track_key, position, added_at)
-		VALUES (?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM queue_items WHERE user_sub = ?), ?)`,
-		sub, trackKey, sub, now)
+func (s *Store) AddQueueItem(ctx context.Context, roomID int64, sub, trackKey string, now int64) (int64, error) {
+	res, err := s.q.ExecContext(ctx, `INSERT INTO queue_items (room_id, user_sub, track_key, position, added_at)
+		VALUES (?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM queue_items WHERE room_id = ? AND user_sub = ?), ?)`,
+		roomID, sub, trackKey, roomID, sub, now)
 	if err != nil {
 		return 0, err
 	}
@@ -312,28 +322,28 @@ func (s *Store) AddQueueItem(ctx context.Context, sub, trackKey string, now int6
 }
 
 // PushFrontQueueItem inserts an item at the head of sub's queue.
-func (s *Store) PushFrontQueueItem(ctx context.Context, sub, trackKey string, now int64) (int64, error) {
-	res, err := s.q.ExecContext(ctx, `INSERT INTO queue_items (user_sub, track_key, position, added_at)
-		VALUES (?, ?, (SELECT COALESCE(MIN(position), 1) - 1 FROM queue_items WHERE user_sub = ?), ?)`,
-		sub, trackKey, sub, now)
+func (s *Store) PushFrontQueueItem(ctx context.Context, roomID int64, sub, trackKey string, now int64) (int64, error) {
+	res, err := s.q.ExecContext(ctx, `INSERT INTO queue_items (room_id, user_sub, track_key, position, added_at)
+		VALUES (?, ?, ?, (SELECT COALESCE(MIN(position), 1) - 1 FROM queue_items WHERE room_id = ? AND user_sub = ?), ?)`,
+		roomID, sub, trackKey, roomID, sub, now)
 	if err != nil {
 		return 0, err
 	}
 	return res.LastInsertId()
 }
 
-func (s *Store) RemoveQueueItem(ctx context.Context, id int64) error {
-	return mustAffect(s.q.ExecContext(ctx, `DELETE FROM queue_items WHERE id = ?`, id))
+func (s *Store) RemoveQueueItem(ctx context.Context, roomID, id int64) error {
+	return mustAffect(s.q.ExecContext(ctx, `DELETE FROM queue_items WHERE id = ? AND room_id = ?`, id, roomID))
 }
 
 // PopQueueItem removes and returns the head of sub's queue.
-func (s *Store) PopQueueItem(ctx context.Context, sub string) (QueueItem, error) {
+func (s *Store) PopQueueItem(ctx context.Context, roomID int64, sub string) (QueueItem, error) {
 	var it QueueItem
 	err := s.WithTx(ctx, func(tx *Store) error {
 		var err error
 		it.Track, err = scanTrack(tx.q.QueryRowContext(ctx, `SELECT q.id, `+trackCols+`
 			FROM queue_items q JOIN tracks t ON t.key = q.track_key
-			WHERE q.user_sub = ? ORDER BY q.position LIMIT 1`, sub), &it.ID)
+			WHERE q.room_id = ? AND q.user_sub = ? ORDER BY q.position LIMIT 1`, roomID, sub), &it.ID)
 		if err != nil {
 			return notFound(err)
 		}
@@ -343,15 +353,15 @@ func (s *Store) PopQueueItem(ctx context.Context, sub string) (QueueItem, error)
 	return it, err
 }
 
-func (s *Store) DeleteQueue(ctx context.Context, sub string) error {
-	_, err := s.q.ExecContext(ctx, `DELETE FROM queue_items WHERE user_sub = ?`, sub)
+func (s *Store) DeleteQueue(ctx context.Context, roomID int64, sub string) error {
+	_, err := s.q.ExecContext(ctx, `DELETE FROM queue_items WHERE room_id = ? AND user_sub = ?`, roomID, sub)
 	return err
 }
 
-func (s *Store) QueueOf(ctx context.Context, sub string) ([]QueueItem, error) {
+func (s *Store) QueueOf(ctx context.Context, roomID int64, sub string) ([]QueueItem, error) {
 	rows, err := s.q.QueryContext(ctx, `SELECT q.id, `+trackCols+`
 		FROM queue_items q JOIN tracks t ON t.key = q.track_key
-		WHERE q.user_sub = ? ORDER BY q.position`, sub)
+		WHERE q.room_id = ? AND q.user_sub = ? ORDER BY q.position`, roomID, sub)
 	if err != nil {
 		return nil, err
 	}
@@ -367,10 +377,10 @@ func (s *Store) QueueOf(ctx context.Context, sub string) ([]QueueItem, error) {
 	return out, rows.Err()
 }
 
-// --- rotation ---
+// --- rotation (per room) ---
 
-func (s *Store) Rotation(ctx context.Context) ([]string, error) {
-	rows, err := s.q.QueryContext(ctx, `SELECT user_sub FROM rotation ORDER BY position`)
+func (s *Store) Rotation(ctx context.Context, roomID int64) ([]string, error) {
+	rows, err := s.q.QueryContext(ctx, `SELECT user_sub FROM rotation WHERE room_id = ? ORDER BY position`, roomID)
 	if err != nil {
 		return nil, err
 	}
@@ -386,14 +396,14 @@ func (s *Store) Rotation(ctx context.Context) ([]string, error) {
 	return out, rows.Err()
 }
 
-// SetRotation rewrites the whole rotation order.
-func (s *Store) SetRotation(ctx context.Context, subs []string) error {
+// SetRotation rewrites the whole rotation order of a room.
+func (s *Store) SetRotation(ctx context.Context, roomID int64, subs []string) error {
 	return s.WithTx(ctx, func(tx *Store) error {
-		if _, err := tx.q.ExecContext(ctx, `DELETE FROM rotation`); err != nil {
+		if _, err := tx.q.ExecContext(ctx, `DELETE FROM rotation WHERE room_id = ?`, roomID); err != nil {
 			return err
 		}
 		for i, sub := range subs {
-			if _, err := tx.q.ExecContext(ctx, `INSERT INTO rotation (user_sub, position) VALUES (?, ?)`, sub, i); err != nil {
+			if _, err := tx.q.ExecContext(ctx, `INSERT INTO rotation (room_id, user_sub, position) VALUES (?, ?, ?)`, roomID, sub, i); err != nil {
 				return err
 			}
 		}
@@ -401,30 +411,30 @@ func (s *Store) SetRotation(ctx context.Context, subs []string) error {
 	})
 }
 
-// --- room and plays ---
+// --- room state and plays ---
 
-func (s *Store) LoadRoom(ctx context.Context) (RoomRow, error) {
+func (s *Store) LoadRoom(ctx context.Context, roomID int64) (RoomRow, error) {
 	var r RoomRow
 	var pid, item sql.NullString
 	var hello sql.NullInt64
 	err := s.q.QueryRowContext(ctx, `SELECT current_play_id, current_item_json, paused, consecutive_failures, last_player_hello_at
-		FROM room WHERE id = 1`).Scan(&pid, &item, &r.Paused, &r.Failures, &hello)
+		FROM room_state WHERE room_id = ?`, roomID).Scan(&pid, &item, &r.Paused, &r.Failures, &hello)
 	r.CurrentPlayID, r.CurrentItemJSON, r.LastHelloAt = pid.String, item.String, hello.Int64
-	return r, err
+	return r, notFound(err)
 }
 
-func (s *Store) SaveRoom(ctx context.Context, r RoomRow) error {
-	_, err := s.q.ExecContext(ctx, `UPDATE room SET current_play_id = ?, current_item_json = ?, paused = ?,
-		consecutive_failures = ?, last_player_hello_at = ? WHERE id = 1`,
+func (s *Store) SaveRoom(ctx context.Context, roomID int64, r RoomRow) error {
+	_, err := s.q.ExecContext(ctx, `UPDATE room_state SET current_play_id = ?, current_item_json = ?, paused = ?,
+		consecutive_failures = ?, last_player_hello_at = ? WHERE room_id = ?`,
 		sql.NullString{String: r.CurrentPlayID, Valid: r.CurrentPlayID != ""},
 		sql.NullString{String: r.CurrentItemJSON, Valid: r.CurrentItemJSON != ""},
-		r.Paused, r.Failures, sql.NullInt64{Int64: r.LastHelloAt, Valid: r.LastHelloAt != 0})
+		r.Paused, r.Failures, sql.NullInt64{Int64: r.LastHelloAt, Valid: r.LastHelloAt != 0}, roomID)
 	return err
 }
 
-func (s *Store) InsertPlay(ctx context.Context, playID, trackKey, sub string, now int64) error {
-	_, err := s.q.ExecContext(ctx, `INSERT INTO plays (play_id, track_key, user_sub, started_at) VALUES (?, ?, ?, ?)`,
-		playID, trackKey, sub, now)
+func (s *Store) InsertPlay(ctx context.Context, roomID int64, playID, trackKey, sub string, now int64) error {
+	_, err := s.q.ExecContext(ctx, `INSERT INTO plays (play_id, room_id, track_key, user_sub, started_at) VALUES (?, ?, ?, ?, ?)`,
+		playID, roomID, trackKey, sub, now)
 	return err
 }
 

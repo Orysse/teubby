@@ -66,7 +66,7 @@ func TestTimeoutRequeuesWithoutBreaker(t *testing.T) {
 	if o := e.hub.ordersCopy(); o[len(o)-2].Type != "stop" || o[len(o)-2].PlayID != n.PlayID {
 		t.Fatalf("no stop for timed out play: %+v", o)
 	}
-	q, _ := e.st.QueueOf(context.Background(), "A")
+	q, _ := e.st.QueueOf(context.Background(), 1, "A")
 	if len(q) != 0 {
 		t.Fatalf("db queue %+v", q)
 	}
@@ -87,10 +87,10 @@ func TestBreakerPausesRoom(t *testing.T) {
 	if !e.hub.hasNotice("", "breaker_tripped") || !e.hub.hasNotice("A", "track_failed") {
 		t.Fatal("missing notices")
 	}
-	if err := e.do(AdminResume{IsAdmin: false}); !errors.Is(err, ErrForbidden) {
+	if err := e.do(AdminResume{CanManage: false}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("non-admin resume: %v", err)
 	}
-	e.must(AdminResume{IsAdmin: true})
+	e.must(AdminResume{CanManage: true})
 	if e.nowKey() != "a4" {
 		t.Fatalf("not resumed: %s", e.nowKey())
 	}
@@ -101,7 +101,7 @@ func TestPauseLetsCurrentFinish(t *testing.T) {
 	e.connect("A")
 	e.add("A", "a1", "a2")
 	e.playerUp()
-	e.must(AdminPause{IsAdmin: true})
+	e.must(AdminPause{CanManage: true})
 	if e.nowKey() != "a1" {
 		t.Fatal("pause stopped the current track")
 	}
@@ -125,10 +125,10 @@ func TestSkipRights(t *testing.T) {
 		t.Fatalf("stranger skip: %v", err)
 	}
 	// An admin removed from the config: the hub now computes IsAdmin=false.
-	if err := e.do(Skip{Sub: "admin", IsAdmin: false, PlayID: n.PlayID}); !errors.Is(err, ErrForbidden) {
+	if err := e.do(Skip{Sub: "admin", CanManage: false, PlayID: n.PlayID}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("ex-admin skip: %v", err)
 	}
-	e.must(Skip{Sub: "admin", IsAdmin: true, PlayID: n.PlayID})
+	e.must(Skip{Sub: "admin", CanManage: true, PlayID: n.PlayID})
 	e.must(Skip{Sub: "A", PlayID: e.nowPlaying().PlayID})
 	if e.nowPlaying() != nil {
 		t.Fatal("owner skip failed")
@@ -270,7 +270,7 @@ func TestBusy(t *testing.T) {
 	e := newEnv(t)
 	e.cancel()
 	<-e.room.done
-	r, err := New(context.Background(), e.cfg, e.st, e.hub, e.clock)
+	r, err := New(context.Background(), e.cfg, e.st, e.hub, e.clock, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +341,7 @@ func TestTimeoutAfterOwnerLeftDoesNotRequeue(t *testing.T) {
 			t.Fatal("A back in rotation")
 		}
 	}
-	if q, _ := e.st.QueueOf(context.Background(), "A"); len(q) != 0 {
+	if q, _ := e.st.QueueOf(context.Background(), 1, "A"); len(q) != 0 {
 		t.Fatalf("db queue %+v", q)
 	}
 }
@@ -387,7 +387,7 @@ func TestPendingNoticesExpire(t *testing.T) {
 	e.connect("A", "B")
 	e.add("A", "a1")
 	e.must(ClientDisconnected{Sub: "A"})
-	e.must(AdminClearQueue{IsAdmin: true, UserSub: "A"}) // A offline: notice is kept
+	e.must(AdminClearQueue{CanManage: true, UserSub: "A"}) // A offline: notice is kept
 	e.clock.Add(25 * time.Hour)
 	e.must(Tick{})
 	e.must(ClientConnected{Sub: "A", Name: "name-A"})

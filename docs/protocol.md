@@ -20,12 +20,15 @@ Both images share one public host; the gateway routes by path.
 | POST | `/auth/local/login`, `/auth/local/register`, `/auth/local/password` | back | local accounts, JSON, see [Local accounts](#local-accounts) |
 | POST | `/auth/local/invite` | back | invite check, see [Local accounts](#local-accounts) |
 | GET | `/join#code=…` | front | invite landing page (registration form); the code is in the fragment, so it never reaches a server or its logs |
+| GET | `/join-room#code=…` | front | room invite landing page; the page sends the code to `POST /api/rooms/join` |
+| GET | `/api/rooms` | back | the rooms the user may open, see [Rooms](#rooms) |
+| POST | `/api/rooms/join` | back | join a room with a room invite, see [Rooms](#rooms) |
 | POST | `/auth/logout` | back | form field `csrf` = the user session's token; 303 to `/`, 403 on bad CSRF |
 | GET | `/auth/spotify/login`, `/auth/spotify/callback` | back | per-user Spotify connection, see below (only mounted when Spotify connect is enabled, 404 otherwise) |
-| GET | `/ws/client`, `/ws/player` | back | WebSockets, below |
+| GET | `/ws/client[?room=<slug>]`, `/ws/player` | back | WebSockets, below |
 | GET | `/api/nd/stream/{id}` | back | Navidrome audio for the player, see below |
 | GET | `/api/nd/cover/{id}` | back | Navidrome cover, see below |
-| GET | `/healthz` | back | JSON health, 503 if the DB is down |
+| GET | `/healthz` | back | JSON health, 503 if the DB is down. Public, so it names no room: `paused`, `player_stalled` and `consecutive_failures` report the worst room, `player_online` is true only when every room's player is connected |
 
 All back responses carry `X-Content-Type-Options: nosniff`, `Referrer-Policy`, HSTS and a deny-all CSP. The JSON endpoints send `Cache-Control: no-store`.
 
@@ -35,7 +38,7 @@ Tells a page which session the browser holds (cookies only, `credentials: 'same-
 
 | Session | Status | Body |
 |---|---|---|
-| user (`teubby_session`) | 200 | `{"kind":"user","csrf":"<token>","local":false}`: the per-session token, to put in the logout form's `csrf` field (and in `X-CSRF-Token` for `/auth/local/password`). A local account gets `"local":true,"username":"<username>"`: show "changer le mot de passe" |
+| user (`teubby_session`) | 200 | `{"kind":"user","csrf":"<token>","local":false,"is_admin":false}`: the per-session token, to put in the logout form's `csrf` field (and in `X-CSRF-Token` for `/auth/local/password` and `/api/rooms/join`). `is_admin` is the global admin flag, computed like every rights check (always false for a local account); the lobby socket has no `state`, so this is where the page learns it. A local account gets `"local":true,"username":"<username>"`: show "changer le mot de passe" |
 | player (`teubby_player`) | 200 | `{"kind":"player"}` |
 | none, expired or revoked | 401 | `{"error":"unauthorized"}` |
 | database error | 503 | `{"error":"unavailable"}` (not a logout: retry) |
@@ -44,7 +47,7 @@ The client page goes to `/auth/login` unless it gets `kind: "user"`. The player 
 
 ### `GET /api/nd/stream/{id}`
 
-Proxies Navidrome's `rest/stream?id=<id>&format=raw` for the player's `<audio>` element. Requires a **player** session (otherwise 401, a user session included). `{id}` must be the `source_id` of the current track with source `nd`, otherwise 404 (also when Navidrome is not configured). The `Range` request header is forwarded; only the status (200 or 206) and `Content-Type`, `Content-Length`, `Content-Range`, `Accept-Ranges` come back, with `Cache-Control: no-store`. An upstream error, redirect or non-audio answer gives 502.
+Proxies Navidrome's `rest/stream?id=<id>&format=raw` for the player's `<audio>` element. Requires a **player** session (otherwise 401, a user session included). `{id}` must be the `source_id` of the current track, with source `nd`, **of the player's own room**, otherwise 404 (also when Navidrome is not configured). The `Range` request header is forwarded; only the status (200 or 206) and `Content-Type`, `Content-Length`, `Content-Range`, `Accept-Ranges` come back, with `Cache-Control: no-store`. An upstream error, redirect or non-audio answer gives 502.
 
 ### `GET /api/nd/cover/{id}`
 
@@ -110,18 +113,53 @@ Threat notes:
 - `username_taken` tells whoever holds a valid invite that the username exists. This is needed for registration, and it is rate-limited.
 - The lockout is per source, so an attacker can only lock themselves out. The global failure budget, though, lets someone sending 60 wrong passwords a minute delay every local login.
 - Invite tokens are 256-bit random values. Only their SHA-256 is stored, and the link is shown once. Anyone holding a link can register until it expires, runs out of uses or is revoked.
-- Deleting an account (`account.delete`) deletes its users row. The cascade removes the account, its sessions, queue, rotation slot, folders and Spotify link. The room drops it as on a `leave`, and its sockets close with 4003. Its play history rows stay until the retention purge.
+- Deleting an account (`account.delete`) deletes its users row. The cascade removes the account, its sessions, queue, rotation slot, folders and Spotify link. Every room drops it as on a `leave` (its memberships go with the users row), and its sockets close with 4003. Its play history rows stay until the retention purge.
+
+## Rooms
+
+Several rooms ("salles") run side by side, each with its own kiosk player, queues, rotation, votes, presence, pause, failure breaker and stall detection. Folders, search, Spotify and playlist imports stay per user and work from any socket.
+
+- **Room**: `slug` (2 to 32 characters `[a-z0-9-]`, starting and ending with a letter or digit; `admin`, `api`, `auth`, `ws`, `static`, `join`, `login` are reserved) and `name` (trimmed, 1 to 40 characters, no control or format characters). Migration 007 creates room 1, `default` / "Salle", moves every existing queue, rotation slot, play, state and player into it, and makes every existing user a member.
+- **Roles**: `member` or `manager`, per room. **Global admins** (`IsAdmin`, never a local account) may do everything in every room and open any room without being a member, but they only show up in a room's member list or rotation if they join or queue there. Only they create, rename and delete rooms and set roles.
+- **Managers** of a room: `admin.pause`, `admin.resume`, `admin.clear_queue` and `skip` in that room, its room invites (`room_invite.*`), its member list, and removing **members** (not managers: only a global admin removes or demotes a manager).
+- **Members**: what every user did before, in that room: queue, vote, leave, presence.
+- **Not a member**: no access at all. An unknown room and a room you are not in give the same 404 through the same single database query.
+- New OIDC users belong to no room: they need a room invite (or an admin) to get in. Until then the page only has the lobby.
+- **Rights are reread for every command** from the database (and from the config for admins). The server also rechecks every room socket every 5 s and closes it with 4004 when its user lost access.
+
+### `GET /api/rooms`
+
+User session (otherwise 401). Returns `[{"slug":"default","name":"Salle","role":"member"}]`: the rooms the user is a member of, in creation order, with their role; for a global admin, every room, with role `"admin"` where they are not a member. Same content as the [`rooms`](#rooms-1) message. The page uses it to route `/`.
+
+### `POST /api/rooms/join`
+
+`{"code":"<token>"}` (JSON, 4 KiB max, unknown fields are 400 `bad_request`). Checks, in order:
+1. a user session, otherwise 401 `unauthorized`;
+2. `Origin` exactly the public origin, and the session's CSRF token (from `/api/session`) in the `X-CSRF-Token` header, otherwise 403 `forbidden`;
+3. 10 requests per minute per IP (same limiter as the local accounts: IPv6 by /64, 5× per /48 and /24), otherwise 429 `rate_limited`.
+
+A usable room invite (not expired, not revoked, `uses < max_uses`) makes the user a member and answers 200 `{"slug":"bb"}`. A use is consumed in the same transaction, so concurrent joins never exceed `max_uses`. A user who is already a member gets the slug without consuming a use. Anything else (empty, unknown, expired, revoked or used-up code) is 404 `{"error":"invalid_invite"}`. Every socket of the user then gets a new `rooms` message.
+
+Room invite links are `<origin>/join-room#code=<token>`: 256-bit tokens, only their SHA-256 is stored, shown once. The front's `/join-room` page reads the code from `location.hash` and posts it; the code never reaches a server log.
+
+An account invite (`invite.create`) may carry a `room`: registering through it also makes the new account a member of that room. If the room is deleted meanwhile, the invite still works and joins no room.
 
 ## WebSocket connection
 
 | Route | Page | Session |
 |---|---|---|
-| `/ws/client` | client (`GET /`) | user cookie `teubby_session` |
-| `/ws/player` | player (`GET /player`) | player cookie `teubby_player` |
+| `/ws/client?room=<slug>` | client, inside a room | user cookie `teubby_session` |
+| `/ws/client` | client, lobby (no room) | user cookie `teubby_session` |
+| `/ws/player` | player (`GET /player`) | player cookie `teubby_player`; the player's room is the one it was created for (`teubby player create <name> --room <slug>`) |
 
 Opening checks, in this order:
 1. a valid session of the right kind, otherwise HTTP 401;
-2. an `Origin` header exactly equal to the public origin, otherwise HTTP 403.
+2. an `Origin` header exactly equal to the public origin, otherwise HTTP 403;
+3. with `?room=<slug>`: a room the user may open (member, or global admin), otherwise HTTP 404, the same for an unknown room and a room the user is not in.
+
+A **room socket** gets `state` and takes every command. A **lobby socket** (no `room`) never gets `state`; the room commands (`queue.*`, `vote.*`, `skip`, `leave`, `admin.*`, `folder.to_queue`, `room.leave`, `room_invite.*`, `member.*`) get `bad_request` there. Folders, search, Spotify, playlist import and the global admin commands (`invite.*`, `account.*`, `room.*` except `room.leave`) work on both. Every client socket gets `rooms`, `folders`, `spotify` (and `import_progress` while a job runs) on connection.
+
+There is one player per room: a second player of the **same** room replaces the first (4001); players of other rooms are not affected.
 
 Every message is a JSON text frame `{"v":1,"type":"...", ...}`.
 - Unknown fields, unknown types or a type sent on the wrong socket get an `error` with code `bad_request`.
@@ -139,16 +177,17 @@ Times: `server_time` and `position_at` are Unix **milliseconds** from the server
 | 1008 | rate limit, or `incompatible_version` | reconnect (reload the page on `incompatible_version`) |
 | 1009 | message larger than 16 KiB | reconnect |
 | 4001 | `replaced`: another player connected | player: **do not reconnect**, show "remplacé" |
-| 4003 | `revoked`: session deleted, expired, revoked or logged out, password changed, account deleted | **do not reconnect**; client: go to `/auth/login` (a local account: to the local login form) |
+| 4003 | `revoked`: session deleted, expired, revoked or logged out, password changed, account deleted; or the room was deleted (its client sockets and its player, which is deleted with it) | **do not reconnect**; client: go to `/auth/login` (a local account: to the local login form), except when `/api/session` still answers `kind: "user"`: the room is gone, go to `/` |
+| 4004 | `removed`: the user left the room (`room.leave`), was removed from it (`member.remove`) or lost access to it | **do not reconnect** to that room; go to `/` and pick another room from `rooms` |
 | other (1006, …) | network loss, slow consumer | reconnect after 1 to 30 s with jitter |
 
 ## Server → client
 
 ### `state`
-Sent on connection and after every change. Always render the last `state` received on the current connection.
+Room sockets only (never on a lobby socket): sent on connection and after every change of that room. Always render the last `state` received on the current connection.
 ```json
 {"v":1,"type":"state","server_time":1765300000123,
- "me":{"sub":"alice","name":"Alice","is_admin":false,"in_rotation":true},
+ "me":{"sub":"alice","name":"Alice","is_admin":false,"role":"member","can_manage":false,"in_rotation":true},
  "now":{"play_id":"9f2c…32 hex","owner":{"sub":"bob","name":"Bob"},"position_s":42.5,"position_at":1765299998000,
         "track":{"source":"yt","source_id":"dQw4w9WgXcQ","title":"…","uploader":"…","duration_s":213,
                  "thumbnail_url":"https://i.ytimg.com/…","url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ"}},
@@ -156,8 +195,10 @@ Sent on connection and after every change. Always render the last `state` receiv
              {"sub":"alice","name":"Alice","queue_len":0,"next":null}],
  "my_queue":[{"item_id":12,"track":{"source":"yt","source_id":"…","title":"…","uploader":"…","duration_s":180,"thumbnail_url":"","url":"…"}}],
  "vote":{"count":1,"threshold":4,"voters":["Chloé"],"i_voted":false},
- "room":{"paused":false,"player_online":true,"player_stalled":false}}
+ "room":{"slug":"default","name":"Salle","paused":false,"player_online":true,"player_stalled":false}}
 ```
+- `room` is the socket's room: its `slug`, `name` and state (pause, player, stall are per room).
+- `me.role` is `"member"`, `"manager"` or `"admin"` (a global admin, member or not; `me.is_admin` is true then). `me.can_manage` is true for managers and global admins: show the pause, resume, skip and clear buttons, the room invites and the member list. Both are empty or false in the player's `state`.
 - `now` is `null` when nothing plays. `rotation` is in play order: the first entry is served next.
 - `rotation[].next` is the head of that person's queue (same shape as `now.track` and `my_queue[].track`), or `null` when their queue is empty. The page computes ETAs itself from `duration_s`. The player's `state` carries it too.
 - "dans N morceaux": count the members before you in `rotation`, plus 1 if `now` is not yours.
@@ -205,6 +246,22 @@ Replies to the admin commands, with the command's `request_id`:
 ```
 `url` holds the token: it is shown **once** and never stored in clear (the server keeps only its SHA-256). `max_uses` is `null` for unlimited. `invites` is newest first. `invite.revoke` is answered by `invites`, and `account.delete` by `accounts`.
 
+### `rooms`
+The rooms the user may open, in creation order. Sent on connection on every client socket (lobby and room), then to the affected users' connections after a change: to the user after they join (`POST /api/rooms/join`), leave, are removed or get a new role; to every connected user after `room.create`, `room.rename` and `room.delete`.
+```json
+{"v":1,"type":"rooms","rooms":[{"slug":"default","name":"Salle","role":"member"},{"slug":"bb","name":"Bureau","role":"manager"}]}
+```
+A user only sees the rooms they are a member of. A global admin sees **every** room, with their membership role where they are a member and `"admin"` elsewhere.
+
+### `room_invite_created`, `room_invites` and `members` (managers and admins)
+Replies with the command's `request_id`, for the socket's room (`room.members` and `room.set_role`: the room of their `slug`):
+```json
+{"v":1,"type":"room_invite_created","request_id":"i1","id":3,"url":"https://teubby.example/join-room#code=<token>","expires_at":1767225600,"max_uses":null}
+{"v":1,"type":"room_invites","request_id":"i2","invites":[{"id":3,"created_by_name":"Alice","created_at":1766620800,"expires_at":1767225600,"max_uses":null,"uses":2,"revoked":false,"note":"équipe"}]}
+{"v":1,"type":"members","request_id":"m1","members":[{"sub":"bob","name":"Bob","role":"manager","joined_at":1766620800}]}
+```
+`room_invites` has the shape of `invites` and only lists this room's invites, newest first; `room_invite.revoke` is answered by it. `members` is in join order; `member.remove`, `room.set_role` and `room.members` are answered by it. A global admin who is not a member is not listed.
+
 ### `search_results`
 Reply to `search`, to the connection that sent it.
 ```json
@@ -216,7 +273,7 @@ Reply to `search`, to the connection that sent it.
 ```json
 {"v":1,"type":"notice","level":"warn","code":"queue_cleared","message":"ta file a été vidée"}
 ```
-`level`: `info`, `warn` or `error`. Codes: `track_failed` (to the owner), `queue_cleared` (to the person; delivered at the next connection if they were away), `player_stalled` and `breaker_tripped` (connected admins), `long_track` (the sender, after adding a track over 10 min), `folder_queued` (level `info`, reply to `folder.to_queue` without `entry_id`: how many tracks were added), `spotify_disconnected` (level `warn`, to the user: Spotify refused the refresh token, the link was deleted; a `spotify` message follows)
+`level`: `info`, `warn` or `error`. Codes: `track_failed` (to the owner), `queue_cleared` (to the person; delivered at the next connection to that room if they were away), `player_stalled` and `breaker_tripped` (the room's managers and the global admins connected to that room), `long_track` (the sender, after adding a track over 10 min), `folder_queued` (level `info`, reply to `folder.to_queue` without `entry_id`: how many tracks were added), `spotify_disconnected` (level `warn`, to the user: Spotify refused the refresh token, the link was deleted; a `spotify` message follows)
 
 ### `error`
 Reply to a command that failed. `request_id` echoes the command's `request_id` (empty if there was none).
@@ -234,54 +291,72 @@ Reply to a command that failed. `request_id` echoes the command's `request_id` (
 | yt-dlp timeout or broken | `resolver_unavailable` |
 | queue limit (30), also for `folder.to_queue` when nothing could be added | `queue_full` |
 | unknown item or stale `play_id` | `not_found` |
-| missing rights (including the `invite.*` and `account.*` commands for non-admins) | `forbidden` |
+| missing rights: the `invite.*`, `account.*` and `room.*` (but `room.leave`) commands for non-admins; the manager commands for members; `member.remove` of a manager by a manager; any room command after the user lost access to the room | `forbidden` |
 | vote impossible: the voter is not in the rotation, has an empty queue, or owns the current track | `vote_not_allowed` |
 | server busy, a `queue.add` or `folder.add` already running for this user, or a `search` already running for this user, or a `playlist.import` already running for this user | `busy` |
 | `nd` used while Navidrome is not configured (`search`, `queue.add`, `folder.add`); a Spotify playlist while Spotify is not configured; `spotify.playlists` or `spotify.disconnect` while Spotify connect is not enabled | `source_disabled` |
 | `spotify.playlists` without a Spotify connection; `spotify.playlists` or a Spotify `playlist.import` when Spotify just revoked the access | `spotify_not_connected` |
 | playlist unknown, private or empty; a Spotify editorial or algorithmic playlist (blocked for new Spotify apps) | `playlist_unavailable` |
 | protocol version | `incompatible_version` |
-| malformed or unknown message, invalid track key, both or neither of `url` and `track`, invalid `search` (unknown source, query empty after trimming, over 100 characters or with control characters) | `bad_request` |
+| malformed or unknown message, invalid track key, both or neither of `url` and `track`, invalid `search` (unknown source, query empty after trimming, over 100 characters or with control characters); a room command on a lobby socket; `room.set_role` with a role other than `member` or `manager` | `bad_request` |
+| `room.*` or `invite.create` with an unknown `slug` / `room`; `room.set_role` or `member.remove` on a user who is not a member of that room; `room_invite.revoke` of an id that is not an invite of the socket's room | `not_found` |
+| `room.create` with an invalid slug (see [Rooms](#rooms)) | `invalid_slug` |
+| `room.create` with a slug already used | `slug_taken` |
+| `room.delete` of the only room left | `last_room` |
 | a folder command on a missing folder or entry, or another user's folder; an `sc` key that is neither stored nor in a recent search | `not_found` |
 | 20 folders already (also for `playlist.import`, which creates one) | `folder_limit` |
 | 200 items already in the folder | `folder_full` |
 | the user already has a folder with this name | `name_taken` |
-| folder name empty, over 40 characters or with control characters | `invalid_name` |
+| folder name empty, over 40 characters or with control characters; room name empty, over 40 characters or with control or format characters (`room.create`, `room.rename`) | `invalid_name` |
 | database write failed | `internal_error` |
 
 ## Client → server
 
 `request_id` is a free string chosen by the page. It is required on `queue.add`, `queue.remove` and `search` and optional elsewhere (it is echoed in `error`).
 
-| `type` | Example | Rights |
-|---|---|---|
-| `queue.add` | `{"v":1,"type":"queue.add","request_id":"r1","url":"https://youtu.be/dQw4w9WgXcQ"}` or `…,"track":"nd:2kU5YVK0cM1xgD6Ckzu1Xb"}` | any user |
-| `search` | `{"v":1,"type":"search","request_id":"s1","source":"yt","query":"never gonna"}` | any user, one at a time |
-| `queue.remove` | `{"v":1,"type":"queue.remove","request_id":"r2","item_id":12}` | item owner or admin |
-| `vote.skip` | `{"v":1,"type":"vote.skip","play_id":"9f2c…"}` | in the rotation with a non-empty queue, not the track owner (admins too) |
-| `vote.unskip` | `{"v":1,"type":"vote.unskip","play_id":"9f2c…"}` | voter |
-| `skip` | `{"v":1,"type":"skip","play_id":"9f2c…"}` | track owner or admin |
-| `leave` | `{"v":1,"type":"leave"}` | yourself: leaves the rotation, deletes your queue |
-| `admin.pause` | `{"v":1,"type":"admin.pause"}` | admin |
-| `admin.resume` | `{"v":1,"type":"admin.resume"}` | admin (also resets the failure breaker) |
-| `admin.clear_queue` | `{"v":1,"type":"admin.clear_queue","user_sub":"bob"}` | admin |
-| `folder.create` | `{"v":1,"type":"folder.create","name":"Chill"}` | any user (own folders) |
-| `folder.rename` | `{"v":1,"type":"folder.rename","folder_id":1,"name":"Calme"}` | folder owner |
-| `folder.delete` | `{"v":1,"type":"folder.delete","folder_id":1}` | folder owner |
-| `folder.add` | `{"v":1,"type":"folder.add","folder_id":1,"track":"yt:dQw4w9WgXcQ"}` or `…,"url":"https://youtu.be/dQw4w9WgXcQ"}` | folder owner |
-| `folder.remove` | `{"v":1,"type":"folder.remove","folder_id":1,"entry_id":5}` | folder owner |
-| `folder.to_queue` | `{"v":1,"type":"folder.to_queue","folder_id":1,"entry_id":5}` or without `entry_id` | folder owner |
-| `playlist.import` | `{"v":1,"type":"playlist.import","request_id":"p1","url":"https://www.deezer.com/fr/playlist/908622995"}` | any user, one at a time |
-| `playlist.import_cancel` | `{"v":1,"type":"playlist.import_cancel","job_id":"…"}` | job owner (`not_found` otherwise) |
-| `spotify.playlists` | `{"v":1,"type":"spotify.playlists","request_id":"sp1"}` | any user with a Spotify connection, one at a time |
-| `spotify.disconnect` | `{"v":1,"type":"spotify.disconnect"}` | yourself: deletes your link and the server's cached token |
-| `invite.create` | `{"v":1,"type":"invite.create","request_id":"i1","days":7,"max_uses":null,"note":"stagiaires"}` | admin. `days` 1 to 90 (default 7); `max_uses` `null` (unlimited) or 1 to 1000; `note` up to 60 characters, no control characters. Otherwise `bad_request` |
-| `invite.list` | `{"v":1,"type":"invite.list","request_id":"i2"}` | admin |
-| `invite.revoke` | `{"v":1,"type":"invite.revoke","request_id":"i3","id":4}` | admin (`not_found` for an unknown id) |
-| `account.list` | `{"v":1,"type":"account.list","request_id":"a1"}` | admin |
-| `account.delete` | `{"v":1,"type":"account.delete","request_id":"a2","sub":"local:6f1c…"}` | admin; `local:` subs only (`bad_request` otherwise, `not_found` if unknown). Deletes the account, its sessions, queue (as a `leave`), folders and Spotify link, and closes its sockets with 4003 |
+**Socket**: *room* commands act on the socket's room and get `bad_request` on a lobby socket; *any* commands work on both. **Rights**: *member* is a member of the socket's room or a global admin; *manager* is a manager of the socket's room or a global admin; *admin* is a global admin. Rights are checked against the database for every command.
 
-Success has no direct reply: the next `state` shows the result. Folder commands are answered by a `folders` message instead, `search` by `search_results`, `playlist.import` by `import_progress` (or an `error` if the playlist cannot be read), `playlist.import_cancel` by `import_done`, `spotify.playlists` by `spotify_playlists`, `spotify.disconnect` by a `spotify` message. `queue.add`, `folder.add` and `search` can take up to 20 s, because yt-dlp (or Navidrome) runs then.
+| `type` | Example | Socket | Rights |
+|---|---|---|---|
+| `queue.add` | `{"v":1,"type":"queue.add","request_id":"r1","url":"https://youtu.be/dQw4w9WgXcQ"}` or `…,"track":"nd:2kU5YVK0cM1xgD6Ckzu1Xb"}` | room | member (rechecked by the room when the add lands, after resolving) |
+| `search` | `{"v":1,"type":"search","request_id":"s1","source":"yt","query":"never gonna"}` | any | any user, one at a time |
+| `queue.remove` | `{"v":1,"type":"queue.remove","request_id":"r2","item_id":12}` | room | item owner or admin (an item of another room is `not_found`) |
+| `vote.skip` | `{"v":1,"type":"vote.skip","play_id":"9f2c…"}` | room | member in the rotation with a non-empty queue, not the track owner (admins too) |
+| `vote.unskip` | `{"v":1,"type":"vote.unskip","play_id":"9f2c…"}` | room | voter |
+| `skip` | `{"v":1,"type":"skip","play_id":"9f2c…"}` | room | track owner or manager |
+| `leave` | `{"v":1,"type":"leave"}` | room | yourself: leaves the rotation, deletes your queue in this room; you stay a member |
+| `room.leave` | `{"v":1,"type":"room.leave"}` | room | yourself: leaves the room for good (membership, queue and rotation slot). Your sockets on that room close with 4004 and your other sockets get `rooms` |
+| `admin.pause` | `{"v":1,"type":"admin.pause"}` | room | manager |
+| `admin.resume` | `{"v":1,"type":"admin.resume"}` | room | manager (also resets the failure breaker) |
+| `admin.clear_queue` | `{"v":1,"type":"admin.clear_queue","user_sub":"bob"}` | room | manager |
+| `room_invite.create` | `{"v":1,"type":"room_invite.create","request_id":"i1","days":7,"max_uses":null,"note":"équipe"}` | room | manager. Same rules as `invite.create`; answered by `room_invite_created` |
+| `room_invite.list` | `{"v":1,"type":"room_invite.list","request_id":"i2"}` | room | manager; answered by `room_invites` |
+| `room_invite.revoke` | `{"v":1,"type":"room_invite.revoke","request_id":"i3","id":3}` | room | manager (`not_found` unless the id is an invite of this room); answered by `room_invites` |
+| `member.list` | `{"v":1,"type":"member.list","request_id":"m1"}` | room | manager; answered by `members` |
+| `member.remove` | `{"v":1,"type":"member.remove","request_id":"m2","sub":"bob"}` | room | manager for a `member`, admin for a `manager` (`forbidden`); `not_found` if not a member. Deletes the membership, the queue and rotation slot (as `leave`), closes the user's sockets on that room with 4004; answered by `members` |
+| `folder.create` | `{"v":1,"type":"folder.create","name":"Chill"}` | any | any user (own folders) |
+| `folder.rename` | `{"v":1,"type":"folder.rename","folder_id":1,"name":"Calme"}` | any | folder owner |
+| `folder.delete` | `{"v":1,"type":"folder.delete","folder_id":1}` | any | folder owner |
+| `folder.add` | `{"v":1,"type":"folder.add","folder_id":1,"track":"yt:dQw4w9WgXcQ"}` or `…,"url":"https://youtu.be/dQw4w9WgXcQ"}` | any | folder owner |
+| `folder.remove` | `{"v":1,"type":"folder.remove","folder_id":1,"entry_id":5}` | any | folder owner |
+| `folder.to_queue` | `{"v":1,"type":"folder.to_queue","folder_id":1,"entry_id":5}` or without `entry_id` | room | folder owner, member of the room |
+| `playlist.import` | `{"v":1,"type":"playlist.import","request_id":"p1","url":"https://www.deezer.com/fr/playlist/908622995"}` | any | any user, one at a time |
+| `playlist.import_cancel` | `{"v":1,"type":"playlist.import_cancel","job_id":"…"}` | any | job owner (`not_found` otherwise) |
+| `spotify.playlists` | `{"v":1,"type":"spotify.playlists","request_id":"sp1"}` | any | any user with a Spotify connection, one at a time |
+| `spotify.disconnect` | `{"v":1,"type":"spotify.disconnect"}` | any | yourself: deletes your link and the server's cached token |
+| `invite.create` | `{"v":1,"type":"invite.create","request_id":"i1","days":7,"max_uses":null,"note":"stagiaires","room":"bb"}` | any | admin. `days` 1 to 90 (default 7); `max_uses` `null` (unlimited) or 1 to 1000; `note` up to 60 characters, no control characters. Otherwise `bad_request`. Optional `room` (a slug, `not_found` if unknown): registering also joins that room |
+| `invite.list` | `{"v":1,"type":"invite.list","request_id":"i2"}` | any | admin |
+| `invite.revoke` | `{"v":1,"type":"invite.revoke","request_id":"i3","id":4}` | any | admin (`not_found` for an unknown id) |
+| `account.list` | `{"v":1,"type":"account.list","request_id":"a1"}` | any | admin |
+| `account.delete` | `{"v":1,"type":"account.delete","request_id":"a2","sub":"local:6f1c…"}` | any | admin; `local:` subs only (`bad_request` otherwise, `not_found` if unknown). Deletes the account, its sessions, memberships, queues (as a `leave` in every room), folders and Spotify link, and closes its sockets with 4003 |
+| `room.create` | `{"v":1,"type":"room.create","request_id":"c1","slug":"bb","name":"Bureau"}` | any | admin. Starts the room; every connected user gets `rooms`. Errors: `invalid_slug`, `slug_taken`, `invalid_name`. The creator does not become a member |
+| `room.rename` | `{"v":1,"type":"room.rename","request_id":"c2","slug":"bb","name":"Open space"}` | any | admin; `not_found`, `invalid_name`. Its sockets get a new `state`, everyone `rooms` |
+| `room.delete` | `{"v":1,"type":"room.delete","request_id":"c3","slug":"bb"}` | any | admin; `last_room` for the only room left. Deletes the room with its queues, rotation, plays, state, room invites, memberships and player (the kiosk must be given a new player token); closes its sockets and its player with 4003; account invites pointing at it keep working without a room. Everyone gets `rooms` |
+| `room.set_role` | `{"v":1,"type":"room.set_role","request_id":"c4","slug":"bb","sub":"bob","role":"manager"}` | any | admin; `role` `member` or `manager` (`bad_request` otherwise); `not_found` unless `sub` is a member. Answered by `members`; the user gets `rooms` and a new `state` |
+| `room.members` | `{"v":1,"type":"room.members","request_id":"c5","slug":"bb"}` | any | admin, any room; answered by `members` |
+
+
+Success has no direct reply: the next `state` (or `rooms`) shows the result. Folder commands are answered by a `folders` message instead, `search` by `search_results`, `playlist.import` by `import_progress` (or an `error` if the playlist cannot be read), `playlist.import_cancel` by `import_done`, `spotify.playlists` by `spotify_playlists`, `spotify.disconnect` by a `spotify` message. `queue.add`, `folder.add` and `search` can take up to 20 s, because yt-dlp (or Navidrome) runs then.
 
 ### Adding a track: `url` or `track`
 
@@ -313,13 +388,15 @@ A track with no match is listed in `import_done.unmatched`; no random video is t
 
 ## Server → player
 
+Every player belongs to one room, set when it is created (`teubby player create <name> --room <slug>`); it only gets that room's orders and `state`, and only streams that room's Navidrome track.
+
 | `type` | Example |
 |---|---|
 | `play` | `{"v":1,"type":"play","play_id":"9f2c…","source":"yt","source_id":"dQw4w9WgXcQ","start_s":0}` |
 | `play` (nd) | `{"v":1,"type":"play","play_id":"9f2c…","source":"nd","source_id":"2kU5YVK0cM1xgD6Ckzu1Xb","start_s":0,"gain_db":-3.5}` |
 | `stop` | `{"v":1,"type":"stop","play_id":"9f2c…"}` |
 | `reload` | `{"v":1,"type":"reload"}` |
-| `state` | same as the client `state`, with an empty `me` and `my_queue`; used only for the bar (owner, next name) |
+| `state` | same as the client `state` of its room, with an empty `me` and `my_queue`; used only for the bar (room name, owner, next name) |
 
 For `sc`, `source_id` is the numeric SoundCloud track id (widget URL `https://api.soundcloud.com/tracks/<id>`). For `nd`, `source_id` is the Navidrome song id: the player plays `/api/nd/stream/<source_id>` (same origin, player cookie) in an `<audio>` element.
 
@@ -348,7 +425,7 @@ Messages carrying a `play_id` other than the current play's are ignored, and so 
 
 ### Server-side timers
 - No `started` within 45 s of `play` (`TEUBBY_START_TIMEOUT`): `stop`, the item returns to the head of its owner's queue, and the next `play` is sent.
-- No `progress` for 30 s while playing (`TEUBBY_STALL_TIMEOUT`): `room.player_stalled` becomes true and admins get a notice. Nothing is restarted.
+- No `progress` for 30 s while playing (`TEUBBY_STALL_TIMEOUT`): `room.player_stalled` becomes true and the room's managers and connected admins get a notice. Nothing is restarted.
 - At the end of a track, if more than 4 h have passed since the last `hello` (`TEUBBY_PLAYER_RELOAD`), the server sends `reload` instead of the next `play`.
 
 ### Player page rules
