@@ -273,3 +273,25 @@ func TestRegisterThroughRoomInviteJoins(t *testing.T) {
 		t.Fatalf("joined %v", rs)
 	}
 }
+
+func TestSetRoomSlug(t *testing.T) {
+	s := open(t)
+	seed(t, s)
+	if _, err := s.CreateRoom(ctx, "b2", "B", 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		from, to string
+		want     error
+	}{{"default", "admin", ErrInvalidSlug}, {"default", "b2", ErrSlugTaken}, {"nope", "zz", ErrNotFound}} {
+		if err := s.SetRoomSlug(ctx, c.from, c.to); !errors.Is(err, c.want) {
+			t.Errorf("%s->%s: %v want %v", c.from, c.to, err, c.want)
+		}
+	}
+	if err := s.SetRoomSlug(ctx, "default", "kb01"); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := s.RoomBySlug(ctx, "kb01"); err != nil || r.ID != 1 {
+		t.Fatalf("kb01: %+v %v", r, err)
+	}
+}

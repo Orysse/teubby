@@ -23,7 +23,7 @@ import (
 	"teubby/internal/ws"
 )
 
-const usage = `usage: teubby [serve | migrate | backup <dir> | player create <name> [--room <slug>] | player revoke <id> | player list | room list]`
+const usage = `usage: teubby [serve | migrate | backup <dir> | player create <name> [--room <slug>] | player revoke <id> | player list | room list | room set-slug <slug> <new-slug>]`
 
 func main() {
 	if err := run(context.Background(), os.Args[1:]); err != nil {
@@ -54,6 +54,14 @@ func run(ctx context.Context, args []string) error {
 		})
 	case cmd == "player" && len(args) > 0:
 		return playerCmd(ctx, args)
+	case cmd == "room" && len(args) == 3 && args[0] == "set-slug":
+		return withStore(ctx, func(_ config.Config, st *store.Store) error {
+			if err := st.SetRoomSlug(ctx, args[1], args[2]); err != nil {
+				return err
+			}
+			fmt.Println("slug changed; restart serve so it picks it up")
+			return nil
+		})
 	case cmd == "room" && len(args) == 1 && args[0] == "list":
 		return withStore(ctx, func(_ config.Config, st *store.Store) error {
 			rs, err := st.ListRooms(ctx)

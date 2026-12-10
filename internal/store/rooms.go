@@ -125,6 +125,24 @@ func (s *Store) RenameRoom(ctx context.Context, slug, name string) (Room, error)
 	return r, notFound(err)
 }
 
+// SetRoomSlug changes a room's slug (CLI only). Invites and players point at the
+// room id, so they keep working; old /r/<slug> URLs do not. Restart serve after.
+func (s *Store) SetRoomSlug(ctx context.Context, slug, newSlug string) error {
+	if !ValidSlug(newSlug) {
+		return ErrInvalidSlug
+	}
+	return s.WithTx(ctx, func(tx *Store) error {
+		var n int
+		if err := tx.q.QueryRowContext(ctx, `SELECT COUNT(*) FROM rooms WHERE slug = ?`, newSlug).Scan(&n); err != nil {
+			return err
+		} else if n > 0 {
+			return ErrSlugTaken
+		}
+		var id int64
+		return notFound(tx.q.QueryRowContext(ctx, `UPDATE rooms SET slug = ? WHERE slug = ? RETURNING id`, newSlug, slug).Scan(&id))
+	})
+}
+
 // DeleteRoom deletes a room unless it is the last one. The cascade removes its
 // members, invites, queues, rotation, plays, state and players (with their
 // sessions); account invites pointing at it lose their room.
