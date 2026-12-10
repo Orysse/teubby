@@ -1,6 +1,7 @@
 import { connect } from './ws.js';
 import { srcTag } from './src.js';
 import { initAccount } from './account.js';
+import { h, fill, plural, toast, confirmDialog, loadSession } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
 const ERRORS = {
@@ -43,59 +44,15 @@ let fatalCode = null;
 let newIds = new Set();
 let seenQueue = false;
 
-// --- DOM helper: text only, never innerHTML ---
-function h(tag, props = {}, ...kids) {
-  const e = document.createElement(tag);
-  for (const [k, v] of Object.entries(props)) {
-    if (v == null || v === false) continue;
-    if (k === 'class') e.className = v;
-    else if (k === 'text') e.textContent = v;
-    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
-    else e.setAttribute(k, v === true ? '' : v);
-  }
-  for (const c of kids) if (c != null) e.append(c);
-  return e;
-}
-
-// Replace a container's children and keep keyboard focus on the same logical control.
-function fill(container, nodes) {
-  const key = container.contains(document.activeElement) ? document.activeElement.dataset?.focus : null;
-  container.replaceChildren(...nodes);
-  if (key) container.querySelector(`[data-focus="${CSS.escape(key)}"]`)?.focus();
-}
-
 const fmt = (s) => {
   s = Math.max(0, Math.floor(s));
   const m = Math.floor(s / 60), r = s % 60;
   return s >= 3600 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}:${String(r).padStart(2, '0')}` : `${m}:${String(r).padStart(2, '0')}`;
 };
-const plural = (n, one, many) => `${n} ${n > 1 ? many : one}`;
 const safeUrl = (u) => (typeof u === 'string' && /^https:\/\//.test(u) ? u : null);
 const safeImg = (u) => (typeof u === 'string' && /^(https:\/\/|\/api\/nd\/cover\/)/.test(u) ? u : null);
 const SOURCES = { yt: 'YouTube', sc: 'SoundCloud', nd: 'Navidrome' };
 const isUrl = (s) => /^https?:\/\//i.test(s);
-
-// --- toasts ---
-function toast(message, level = 'info') {
-  if (!message) return;
-  const t = h('p', { class: `toast toast--${['warn', 'error'].includes(level) ? level : 'info'}`, text: message });
-  $('toasts').append(t);
-  setTimeout(() => { t.classList.add('is-leaving'); setTimeout(() => t.remove(), 220); }, level === 'info' ? 6000 : 9000);
-  while ($('toasts').children.length > 4) $('toasts').firstElementChild.remove();
-}
-
-// --- confirm dialog ---
-function confirmDialog(title, text, ok) {
-  const d = $('confirm');
-  d.returnValue = ''; // Escape keeps the previous value otherwise
-  $('confirm-title').textContent = title;
-  $('confirm-text').textContent = text;
-  $('confirm-ok').textContent = ok;
-  return new Promise((resolve) => {
-    d.addEventListener('close', () => resolve(d.returnValue === 'ok'), { once: true });
-    d.showModal();
-  });
-}
 
 // --- front version: a discreet strip when a new one is deployed (no auto-reload on the client) ---
 const fetchVersion = () => fetch('/version.txt', { cache: 'no-store' }).then((r) => (r.ok ? r.text() : null)).then((t) => t?.trim() || null).catch(() => null);
@@ -111,18 +68,8 @@ setInterval(checkVersion, 5 * 60 * 1000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) checkVersion(); });
 
 // --- session: the back says which cookie we carry; the CSRF token serves the logout form and the password change ---
-let session = null;
-{
-  const res = await fetch('/api/session', { credentials: 'same-origin', cache: 'no-store' }).catch(() => null);
-  const me = res?.ok ? await res.json().catch(() => null) : null;
-  if (res?.status === 401 || (me && me.kind !== 'user')) {
-    location.replace('/login');
-    await new Promise(() => {}); // never connect the WebSocket while the browser navigates away
-  }
-  // 503 or network error: carry on, the WebSocket reports the problem and logout needs a reload.
-  session = me;
-  if (me) document.querySelector('.foot__logout input[name="csrf"]').value = me.csrf;
-}
+const session = await loadSession();
+if (session) document.querySelector('.foot__logout input[name="csrf"]').value = session.csrf;
 
 // --- websocket ---
 const ws = connect({
@@ -144,7 +91,6 @@ const ws = connect({
     else if (m.type === 'import_done') onImportDone(m);
     else if (m.type === 'spotify') onSpotify(m);
     else if (m.type === 'spotify_playlists') onSpotifyPlaylists(m);
-    else if (account.handle(m)) { /* invites, accounts */ }
     else if (m.type === 'error') onError(m);
   },
 });
@@ -154,7 +100,7 @@ function send(msg) {
   return true;
 }
 
-const account = initAccount({ h, send, toast, confirmDialog, csrf: session?.csrf, local: session?.local === true });
+initAccount({ toast, csrf: session?.csrf, local: session?.local === true });
 
 function onError(m) {
   if (m.code === 'incompatible_version') { fatalCode = 'version'; renderStrips(); return; }
@@ -352,7 +298,6 @@ $('btn-vote').addEventListener('click', () => {
   if (!state?.now || !state.me.in_rotation) return;
   send({ type: state.vote.i_voted ? 'vote.unskip' : 'vote.skip', play_id: state.now.play_id });
 });
-$('btn-pause').addEventListener('click', () => send({ type: state?.room.paused ? 'admin.resume' : 'admin.pause' }));
 $('btn-leave').addEventListener('click', async () => {
   if (await confirmDialog('Quitter la rotation ?', 'Ta file sera vidée. Tu pourras revenir en ajoutant un nouveau lien.', 'Je pars')) send({ type: 'leave' });
 });
@@ -362,14 +307,12 @@ function render() {
   const s = state;
   $('me-name').textContent = s.me.name;
   $('me-admin').hidden = !s.me.is_admin;
+  $('admin-link').hidden = !s.me.is_admin;
   renderOnAir();
   renderStrips();
   renderRotation();
   renderQueue();
-  $('btn-pause').hidden = !s.me.is_admin;
-  $('btn-pause').textContent = s.room.paused ? 'Reprendre la lecture' : 'Mettre en pause';
   $('btn-leave').hidden = !s.me.in_rotation;
-  account.setAdmin(s.me.is_admin);
   renderStale();
   mirrorUpdate();
   tick();
@@ -498,13 +441,6 @@ function renderRotation() {
       dragSource(blk, { kind: 'track', ref: trackRef(nx) });
       li.append(eta, blk);
     } else li.append(h('span', { class: 'rotation__eta rotation__eta--none', text: 'Rien en attente.' }));
-    if (me.is_admin && r.queue_len > 0) {
-      li.append(h('button', {
-        type: 'button', class: 'btn btn--ghost btn--danger rotation__clear', 'data-focus': 'clear-' + r.sub,
-        'aria-label': `Vider la file de ${r.name}`, text: 'Vider la file',
-        onclick: async () => { if (await confirmDialog(`Vider la file de ${r.name} ?`, `Ses ${plural(r.queue_len, 'morceau', 'morceaux')} seront supprimés.`, 'Vider la file')) send({ type: 'admin.clear_queue', user_sub: r.sub }); },
-      }));
-    }
     return li;
   }));
   updateEtas();

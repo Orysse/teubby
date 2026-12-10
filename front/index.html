@@ -16,7 +16,7 @@
 <header class="topbar">
   <div class="topbar__inner">
     <span class="wordmark">Teubby</span>
-    <p class="topbar__user"><span id="me-name"></span> <span id="me-admin" class="badge" hidden>admin</span></p>
+    <p class="topbar__user"><span id="me-name"></span> <span id="me-admin" class="badge" hidden>admin</span> <a class="topbar__link" id="admin-link" href="/admin" hidden>Admin</a></p>
   </div>
 </header>
 
@@ -123,38 +123,11 @@
       </section>
     </div>
   </div>
-
-  <section class="admin" id="admin-invites" hidden>
-    <details class="panel" id="invites-details">
-      <summary class="panel__head"><h2 id="h-invites">Invitations et comptes locaux</h2><span class="panel__meta">admin</span></summary>
-      <div class="inv">
-        <form class="inv__form" id="invite-form" novalidate>
-          <div class="inv__field"><label for="inv-days">Validité (jours)</label><input class="input" id="inv-days" type="number" inputmode="numeric" min="1" step="1" value="7" required></div>
-          <div class="inv__field"><label for="inv-max">Utilisations max.</label><input class="input" id="inv-max" type="number" inputmode="numeric" min="1" step="1" placeholder="Illimité"></div>
-          <div class="inv__field inv__field--wide"><label for="inv-note">Note</label><input class="input" id="inv-note" type="text" maxlength="60" autocomplete="off" placeholder="Pour qui ?"></div>
-          <button class="btn btn--primary" id="inv-create" type="submit">Créer un lien</button>
-          <p class="field-error" id="inv-error" role="alert" hidden></p>
-        </form>
-        <div class="inv__new" id="inv-new" hidden>
-          <label for="inv-url">Lien d'invitation</label>
-          <div class="inv__urlrow"><input class="input" id="inv-url" type="text" readonly><button type="button" class="btn btn--ghost" id="inv-copy">Copier</button></div>
-          <p class="inv__warn">Ce lien ne sera plus affiché.</p>
-        </div>
-        <h3 class="inv__h" id="h-inv-list">Liens d'invitation</h3>
-        <p class="inv__empty" id="inv-empty" hidden>Aucun lien.</p>
-        <ul class="inv__list" id="inv-list" tabindex="-1" aria-labelledby="h-inv-list"></ul>
-        <h3 class="inv__h" id="h-acc-list">Comptes locaux</h3>
-        <p class="inv__empty" id="acc-empty" hidden>Aucun compte local.</p>
-        <ul class="inv__list" id="acc-list" tabindex="-1" aria-labelledby="h-acc-list"></ul>
-      </div>
-    </details>
-  </section>
 </main>
 
 <footer class="foot">
   <div class="foot__inner">
     <button type="button" class="btn btn--ghost" id="btn-mirror" aria-pressed="false">Miroir muet : désactivé</button>
-    <button type="button" class="btn btn--ghost" id="btn-pause" hidden>Mettre en pause</button>
     <button type="button" class="btn btn--ghost btn--danger" id="btn-leave" hidden>Je pars</button>
     <button type="button" class="btn btn--ghost" id="btn-password" hidden>Changer le mot de passe</button>
     <form method="post" action="/auth/logout" class="foot__logout">

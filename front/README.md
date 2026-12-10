@@ -1,14 +1,15 @@
 # teubby-front
 
-The pages of Teubby: the client (`/`), the room player (`/player`) and the player login (`/player/login`), as plain HTML, CSS and ES modules, served by nginx. The server lives in [teubby-back](https://github.com/Orysse/teubby-back); its HTTP and WebSocket contract is in teubby-back's `docs/protocol.md`. Design notes: [BRIEF.md](BRIEF.md), [DESIGN.md](DESIGN.md).
+The pages of Teubby: the client (`/`), the admin page (`/admin`), the room player (`/player`) and the player login (`/player/login`), as plain HTML, CSS and ES modules, served by nginx. The server lives in [teubby-back](https://github.com/Orysse/teubby-back); its HTTP and WebSocket contract is in teubby-back's `docs/protocol.md`. Design notes: [BRIEF.md](BRIEF.md), [DESIGN.md](DESIGN.md).
 
 ## Routing
 
-Both images share one host. The HTTPRoute sends `/ws/`, `/auth/`, `/api/`, `/healthz` and `POST /player/login` to teubby-back (`/login` and `/join` are not under `/auth/`, so they stay here), everything else here. This nginx serves:
+Both images share one host. The HTTPRoute sends `/ws/`, `/auth/`, `/api/`, `/healthz` and `POST /player/login` to teubby-back (`/login`, `/join` and `/admin` are not under `/auth/`, so they stay here), everything else here. This nginx serves:
 
 | Path | File |
 |---|---|
 | `GET /` | `index.html` |
+| `GET /admin` | `admin.html` (room controls, rotation queues, invitations and local accounts; admins only, the page checks `me.is_admin`) |
 | `GET /login` | `login.html` (Pocket-ID button + local sign-in form) |
 | `GET /join` | `join.html` (account creation from an invite link, `?code=…`) |
 | `GET /player` | `player.html` |
@@ -21,7 +22,8 @@ Anything else is a 404.
 
 ## How the pages find their session
 
-- `static/client.js` calls `GET /api/session` first. On 401 (or a player session) it goes to `/login`; on `{"kind":"user","csrf":…,"local":…}` it fills the logout form's hidden `csrf` field, shows "Changer le mot de passe" to local users (`POST /auth/local/password`, session CSRF), then opens `/ws/client`. For admins, `static/account.js` adds the collapsible "Invitations" section (`invite.*` and `account.*` WS commands).
+- `static/client.js` calls `GET /api/session` first. On 401 (or a player session) it goes to `/login`; on `{"kind":"user","csrf":…,"local":…}` it fills the logout form's hidden `csrf` field, shows "Changer le mot de passe" to local users (`POST /auth/local/password`, session CSRF), then opens `/ws/client`. Admins get an "Admin" link in the header.
+- `static/admin.js` runs the same session check and opens its own `/ws/client`. On 401 it goes to `/login`; if the first `state` says `me.is_admin` is false it shows "Réservé aux admins". Otherwise it drives `admin.pause`/`admin.resume`, `skip`, `admin.clear_queue` and, through `static/invites.js`, the `invite.*` and `account.*` commands. `static/ui.js` holds the DOM helpers, toasts, confirm dialog and session check shared by both pages.
 - `static/player.js` calls `GET /api/session`; on 401 it goes to `/player/login`, otherwise it opens `/ws/player`.
 - `static/player_login.js` calls `GET /api/prelogin`, which sets the `teubby_csrf_pre` cookie and returns the same token; the script puts it in the form and enables the submit button.
 

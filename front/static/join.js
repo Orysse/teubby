@@ -5,14 +5,16 @@ const form = $('join-form'), err = $('join-error'), btn = form.querySelector('bu
 const MIN_PW = 10;
 
 // Keep the code in memory only: it must not stay in the address bar or the history.
-let code = new URLSearchParams(location.search).get('code') || '';
+// It travels in the fragment (never sent to servers or logs); ?code= still works for links made before 0.7.1.
+let code = new URLSearchParams(location.hash.slice(1)).get('code') || new URLSearchParams(location.search).get('code') || '';
 history.replaceState(null, '', location.pathname);
 
-const FIELD = { username_taken: 'username', invalid_username: 'username', invalid_display_name: 'display_name', weak_password: 'password' };
+const FIELD = { display_name_taken: 'display_name', username_taken: 'username', invalid_username: 'username', invalid_display_name: 'display_name', weak_password: 'password' };
 const MESSAGES = {
   username_taken: 'Cet identifiant est déjà pris.',
   invalid_username: "L'identifiant doit faire 3 à 32 caractères : lettres minuscules, chiffres, . _ -",
   invalid_display_name: 'Le nom affiché est vide ou trop long.',
+  display_name_taken: 'Ce nom affiché est déjà utilisé, choisis-en un autre.',
   weak_password: `Mot de passe trop faible : ${MIN_PW} caractères minimum.`,
   rate_limited: 'Trop de tentatives. Réessaie dans quelques minutes.',
 };
@@ -26,12 +28,12 @@ let csrf = null;
 async function check() {
   $('join-retry').hidden = true;
   $('join-status').textContent = 'Vérification du lien…'; $('join-status').hidden = false;
-  const res = code ? await fetch('/auth/local/invite?code=' + encodeURIComponent(code), { credentials: 'same-origin', cache: 'no-store' }).catch(() => null) : null;
-  const body = res ? await res.json().catch(() => null) : null;
-  if (res?.ok && body?.valid) {
+  // POST with the pre-login CSRF token: the code never goes into a URL. status 0 = network failure.
+  csrf = code ? await prelogin() : null;
+  const { status, body } = code && csrf ? await post('/auth/local/invite', { code }, csrf) : { status: code ? 0 : 404, body: null };
+  if (status === 200 && body?.valid) {
     $('join-status').hidden = true; form.hidden = false; $('j-username').focus();
-    csrf = await prelogin();
-  } else if (code && (!res || ![400, 404].includes(res.status))) {
+  } else if (code && ![400, 404].includes(status)) {
     $('join-status').textContent = 'Impossible de vérifier le lien pour le moment.';
     $('join-retry').hidden = false;
   } else showInvalid();
