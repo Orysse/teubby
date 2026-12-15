@@ -227,6 +227,20 @@ type QueueRemove struct {
 	ItemID    int64  `json:"item_id"`
 }
 
+type QueueMove struct {
+	Header
+	RequestID string `json:"request_id"`
+	ItemID    int64  `json:"item_id"`
+	Index     int    `json:"index"` // 0-based target in the caller's queue, clamped
+}
+
+type RotationMove struct {
+	Header
+	RequestID string `json:"request_id"`
+	Sub       string `json:"sub"`
+	Index     int    `json:"index"` // 0-based target in the rotation (0 plays next), clamped
+}
+
 // PlayCmd is vote.skip, vote.unskip and skip.
 type PlayCmd struct {
 	Header
@@ -399,6 +413,8 @@ type Failed struct {
 var clientTypes = map[string]func() any{
 	"queue.add":              func() any { return &QueueAdd{} },
 	"queue.remove":           func() any { return &QueueRemove{} },
+	"queue.move":             func() any { return &QueueMove{} },
+	"rotation.move":          func() any { return &RotationMove{} },
 	"vote.skip":              func() any { return &PlayCmd{} },
 	"vote.unskip":            func() any { return &PlayCmd{} },
 	"skip":                   func() any { return &PlayCmd{} },

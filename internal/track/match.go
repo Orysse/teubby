@@ -33,6 +33,10 @@ type Importer struct {
 func (im *Importer) Fetch(ctx context.Context, ref PlaylistRef, limit int, spToken TokenFunc) (Playlist, error) {
 	var p Playlist
 	var err error
+	mix := ref.IsMix()
+	if mix {
+		limit = min(limit, MixSize)
+	}
 	switch {
 	case ref.Source == "yt":
 		p, err = im.YT.Playlist(ctx, ref, limit)
@@ -50,7 +54,7 @@ func (im *Importer) Fetch(ctx context.Context, ref PlaylistRef, limit int, spTok
 		return p, ErrPlaylistUnavailable
 	}
 	if len(p.Entries) > limit {
-		p.Entries, p.Truncated = p.Entries[:limit], true
+		p.Entries, p.Truncated = p.Entries[:limit], !mix // a mix is always longer: not worth a warning
 	}
 	return p, nil
 }

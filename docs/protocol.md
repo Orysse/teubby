@@ -336,6 +336,8 @@ Reply to a command that failed. `request_id` echoes the command's `request_id` (
 | `queue.add` | `{"v":1,"type":"queue.add","request_id":"r1","url":"https://youtu.be/dQw4w9WgXcQ"}` or `…,"track":"nd:2kU5YVK0cM1xgD6Ckzu1Xb"}` | room | member (rechecked by the room when the add lands, after resolving) |
 | `search` | `{"v":1,"type":"search","request_id":"s1","source":"yt","query":"never gonna"}` | any | any user, one at a time |
 | `queue.remove` | `{"v":1,"type":"queue.remove","request_id":"r2","item_id":12}` | room | item owner or admin (an item of another room is `not_found`) |
+| `queue.move` | `{"v":1,"type":"queue.move","request_id":"r3","item_id":12,"index":0}` | room | item owner only; `index` is 0-based in the caller's queue, clamped |
+| `rotation.move` | `{"v":1,"type":"rotation.move","request_id":"r4","sub":"…","index":0}` | room | room manager or admin; `index` 0 plays next, clamped |
 | `vote.skip` | `{"v":1,"type":"vote.skip","play_id":"9f2c…"}` | room | member in the rotation with a non-empty queue, not the track owner (admins too) |
 | `vote.unskip` | `{"v":1,"type":"vote.unskip","play_id":"9f2c…"}` | room | voter |
 | `skip` | `{"v":1,"type":"skip","play_id":"9f2c…"}` | room | track owner or manager |
@@ -390,7 +392,7 @@ Accepted links (anything else is `invalid_url`):
 
 | Source | Forms |
 |---|---|
-| YouTube (`yt`) | `https://{www.,m.,music.}youtube.com/playlist?list=<id>` or `…/watch?v=…&list=<id>`, with `<id>` = `[A-Za-z0-9_-]{2,64}`. Mixes (`list=RD…`) are refused: they are generated per viewer and have no finite list. |
+| YouTube (`yt`) | `https://{www.,m.,music.}youtube.com/playlist?list=<id>` or `…/watch?v=…&list=<id>`, with `<id>` = `[A-Za-z0-9_-]{2,64}`. Mixes (`list=RD…`) are read from their seed video (the `v` parameter, or the id after `RD` when it is a video id) and capped at the first 50 tracks, without a truncation warning; a mix without a seed is refused. |
 | Deezer (`dz`) | `https://www.deezer.com/[xx/]playlist/<digits>`. No `link.deezer.com` short links. |
 | Spotify (`sp`) | `https://open.spotify.com/[intl-xx/]playlist/<22 base62 chars>`; the query string is ignored. Needs the server's Spotify app credentials, otherwise `source_disabled`. When the user connected their Spotify account, the playlist is read with **their** token, so their private and collaborative playlists work; otherwise the app token (client credentials) only reads public playlists. |
 

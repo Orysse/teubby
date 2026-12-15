@@ -127,9 +127,16 @@ var (
 	spIntl   = regexp.MustCompile(`^intl-[a-z]{2}$`)
 )
 
+// MixSize caps a YouTube mix import: a mix has no end.
+const MixSize = 50
+
+// IsMix tells a YouTube mix ("RD" list) from a real playlist.
+func (p PlaylistRef) IsMix() bool { return p.Source == "yt" && strings.HasPrefix(p.ID, "RD") }
+
 // ParsePlaylist validates an untrusted playlist URL against a strict allowlist.
-// YouTube "RD" lists (mixes) are refused: they are generated per viewer and
-// endless in the web UI, and yt-dlp gives no stable, finite list for them.
+// YouTube "RD" lists (mixes) are generated from a seed video: yt-dlp only lists
+// them from a watch URL, so the seed is the v parameter or, for RD+video id,
+// the id itself. A mix without a seed is refused.
 func ParsePlaylist(raw string) (PlaylistRef, error) {
 	u, host, segs, err := splitURL(raw)
 	if err != nil {
@@ -141,8 +148,19 @@ func ParsePlaylist(raw string) (PlaylistRef, error) {
 		if err != nil || len(q["list"]) == 0 {
 			break
 		}
-		if id := q["list"][0]; ytListID.MatchString(id) && !strings.HasPrefix(id, "RD") {
+		id := q["list"][0]
+		if !ytListID.MatchString(id) {
+			break
+		}
+		if !strings.HasPrefix(id, "RD") {
 			return PlaylistRef{"yt", id, "https://www.youtube.com/playlist?list=" + id}, nil
+		}
+		seed := q.Get("v")
+		if !ytID.MatchString(seed) {
+			seed = id[2:]
+		}
+		if ytID.MatchString(seed) {
+			return PlaylistRef{"yt", id, "https://www.youtube.com/watch?v=" + seed + "&list=" + id}, nil
 		}
 	case host == "deezer.com" || host == "www.deezer.com":
 		if len(segs) == 3 && langSeg.MatchString(segs[0]) {

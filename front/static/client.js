@@ -454,7 +454,7 @@ function updateEtas() {
 }
 
 function renderRotation() {
-  const { rotation, me } = state;
+  const { rotation, me } = state, manage = me.can_manage || me.is_admin;
   $('rotation-meta').textContent = rotation.length ? plural(rotation.length, 'personne', 'personnes') : '';
   const hint = $('rotation-hint');
   hint.hidden = rotation.length > 0 && me.in_rotation;
@@ -465,7 +465,12 @@ function renderRotation() {
     const li = h('li', { class: mine ? 'is-me' : null, 'aria-current': mine ? 'true' : null },
       h('span', { class: 'rotation__rank', text: String(i + 1) }),
       h('span', { class: 'rotation__name', text: mine ? `${r.name} (moi)` : r.name }),
-      h('span', { class: 'rotation__len', text: plural(r.queue_len, 'morceau', 'morceaux') }));
+      h('span', { class: 'rotation__len' }, plural(r.queue_len, 'morceau', 'morceaux'),
+        manage && i > 0 ? upButton(`Faire passer ${r.name} avant ${rotation[i - 1].name}`, 'up-r-' + r.sub, () => moveMember(r.sub, i - 1)) : null));
+    if (manage) { // drag a person onto another to take their place in the order of turns
+      dragSource(li, { kind: 'member', sub: r.sub });
+      dropZone(li, (d) => d.kind === 'member' && d.sub !== r.sub, (d) => moveMember(d.sub, i));
+    }
     if (nx) {
       const eta = h('span', { class: 'rotation__eta' });
       etaEls.push({ el: eta, i, mine });
@@ -488,11 +493,17 @@ const XICON = () => { const s = document.createElementNS('http://www.w3.org/2000
 const CHEVRON = () => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 14 14'); s.setAttribute('aria-hidden', 'true');
   const p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('d', 'M5 2l5 5-5 5'); s.append(p); return s; };
 
+const UPICON = () => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 14 14'); s.setAttribute('aria-hidden', 'true');
+  const p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('d', 'M2 9l5-5 5 5'); s.append(p); return s; };
+const upButton = (label, key, onclick) => h('button', { type: 'button', class: 'btn btn--small queue__rm queue__up', 'data-focus': key, 'aria-label': label, title: 'Monter', onclick }, UPICON());
+const moveItem = (id, index) => send({ type: 'queue.move', request_id: 'r' + ++reqSeq, item_id: id, index });
+const moveMember = (sub, index) => send({ type: 'rotation.move', request_id: 'r' + ++reqSeq, sub, index });
+
 function renderQueue() {
   const q = state.my_queue;
   $('queue-meta').textContent = `${q.length} / ${MAX_QUEUE}`;
   $('queue-empty').hidden = q.length > 0;
-  fill($('queue'), q.map((it) => {
+  fill($('queue'), q.map((it, i) => {
     const t = it.track;
     const li = h('li', {},
       thumbOf(t),
@@ -501,12 +512,14 @@ function renderQueue() {
         h('p', { class: 'queue__by' }, srcTag(t.source), newIds.has(it.item_id) ? h('span', { class: 'tag', text: 'nouveau' }) : null, t.uploader)),
       h('span', { class: 'queue__dur', text: fmt(t.duration_s) }),
       h('div', { class: 'queue__acts' },
+        i > 0 ? upButton(`Monter ${t.title}`, 'up-q-' + it.item_id, () => moveItem(it.item_id, i - 1)) : null,
         saveButton(t, 'save-q-' + it.item_id),
         h('button', {
           type: 'button', class: 'btn btn--small queue__rm', 'data-focus': 'rm-' + it.item_id, 'aria-label': `Retirer ${t.title}`, title: 'Retirer',
           onclick: () => send({ type: 'queue.remove', request_id: 'r' + ++reqSeq, item_id: it.item_id }),
         }, XICON())));
-    dragSource(li, { kind: 'track', ref: trackRef(t) });
+    dragSource(li, { kind: 'track', ref: trackRef(t), qid: it.item_id }); // qid: also reorders within the queue
+    dropZone(li, (d) => d.qid && d.qid !== it.item_id, (d) => moveItem(d.qid, i));
     return li;
   }));
 }

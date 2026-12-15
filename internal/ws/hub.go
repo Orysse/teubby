@@ -397,6 +397,10 @@ func (h *Hub) handleClient(ctx context.Context, c *conn, msg any, reqID string) 
 		return
 	case *QueueRemove:
 		cmd = room.RemoveItem{Sub: sub, IsAdmin: isAdmin, ItemID: m.ItemID}
+	case *QueueMove:
+		cmd = room.MoveItem{Sub: sub, ItemID: m.ItemID, Index: m.Index}
+	case *RotationMove:
+		cmd = room.MoveMember{CanManage: canManage, Member: m.Sub, Index: m.Index}
 	case *PlayCmd:
 		switch m.Type {
 		case "vote.skip":

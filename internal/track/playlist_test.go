@@ -28,6 +28,8 @@ func TestParsePlaylist(t *testing.T) {
 		"https://open.spotify.com/playlist/" + sp + "?si=abc":            {"sp", sp, "https://open.spotify.com/playlist/" + sp},
 		"https://open.spotify.com/intl-fr/playlist/" + sp:                {"sp", sp, "https://open.spotify.com/playlist/" + sp},
 		"https://www.youtube.com/playlist?list=PLx&list=PLother&v=-exec": {"yt", "PLx", "https://www.youtube.com/playlist?list=PLx"},
+		"https://youtube.com/playlist?list=RDM3O8IRZGt5E&playnext=1":     {"yt", "RDM3O8IRZGt5E", "https://www.youtube.com/watch?v=M3O8IRZGt5E&list=RDM3O8IRZGt5E"},
+		"https://www.youtube.com/watch?v=" + id + "&list=RDAMVM" + id:    {"yt", "RDAMVM" + id, "https://www.youtube.com/watch?v=" + id + "&list=RDAMVM" + id},
 	} {
 		got, err := ParsePlaylist(raw)
 		if err != nil || got != want {
@@ -35,7 +37,7 @@ func TestParsePlaylist(t *testing.T) {
 		}
 	}
 	for _, raw := range []string{
-		"https://www.youtube.com/watch?v=" + id + "&list=RDdQw4w9WgXcQ", // mix
+		"https://www.youtube.com/playlist?list=RDCLAK5uy_kmPRjHDECIcuVwnKsx2Ng7fyNgFKWNJFs", // mix without a seed video
 		"https://www.youtube.com/watch?v=" + id,
 		"https://www.youtube.com/playlist?list=a",
 		"https://www.youtube.com/playlist?list=" + strings.Repeat("a", 65),

@@ -137,7 +137,7 @@ a.btn { text-decoration: none; }
 .rotation li:first-child { border-top: 0; }
 .rotation__rank { font-size: 14px; color: var(--ink-muted); }
 .rotation__name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rotation__len { font-size: 14px; color: var(--ink-muted); }
+.rotation__len { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--ink-muted); }
 .rotation__eta { grid-column: 2 / -1; font-size: 14px; font-weight: 500; }
 .rotation__eta--none { font-weight: 400; color: var(--ink-muted); }
 .rotation li.is-me .rotation__eta { font-weight: 700; }
@@ -185,6 +185,7 @@ a.btn { text-decoration: none; }
 .queue__dur { font-size: 14px; color: var(--ink-muted); }
 .queue__rm { min-width: 32px; padding: 0 8px; background: transparent; color: var(--ink-muted); border: 1px solid var(--line); }
 .queue__rm:hover { color: var(--danger); border-color: var(--danger); }
+.queue__up:hover { color: var(--blue); border-color: var(--blue); }
 .queue__rm svg { width: 14px; height: 14px; stroke: currentColor; stroke-width: 2; fill: none; }
 .queue__acts { display: flex; align-items: center; gap: 8px; }
 .queue--folder li { grid-template-columns: 48px minmax(0, 1fr) auto auto; }

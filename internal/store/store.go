@@ -445,6 +445,28 @@ func (s *Store) RemoveQueueItem(ctx context.Context, roomID, id int64) error {
 	return mustAffect(s.q.ExecContext(ctx, `DELETE FROM queue_items WHERE id = ? AND room_id = ?`, id, roomID))
 }
 
+// SetQueueOrder renumbers sub's queue 1..n in the order of ids, which must be
+// exactly its items. Two passes, as (room, sub, position) is unique: first
+// below every current position, then 1..n.
+func (s *Store) SetQueueOrder(ctx context.Context, roomID int64, sub string, ids []int64) error {
+	return s.WithTx(ctx, func(tx *Store) error {
+		var floor int64
+		if err := tx.q.QueryRowContext(ctx, `SELECT COALESCE(MIN(position), 0) FROM queue_items WHERE room_id = ? AND user_sub = ?`,
+			roomID, sub).Scan(&floor); err != nil {
+			return err
+		}
+		for _, base := range []int64{min(floor, 0) - int64(len(ids)) - 1, 0} {
+			for i, id := range ids {
+				if err := mustAffect(tx.q.ExecContext(ctx, `UPDATE queue_items SET position = ? WHERE id = ? AND room_id = ? AND user_sub = ?`,
+					base+int64(i)+1, id, roomID, sub)); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
 // PopQueueItem removes and returns the head of sub's queue.
 func (s *Store) PopQueueItem(ctx context.Context, roomID int64, sub string) (QueueItem, error) {
 	var it QueueItem

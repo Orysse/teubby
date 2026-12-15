@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"teubby/internal/config"
@@ -95,6 +96,16 @@ type (
 		Sub     string
 		IsAdmin bool
 		ItemID  int64
+	}
+	MoveItem struct { // owner only: puts the item at Index in its queue (clamped)
+		Sub    string
+		ItemID int64
+		Index  int
+	}
+	MoveMember struct { // room managers: puts Member at Index in the rotation (clamped)
+		CanManage bool
+		Member    string
+		Index     int
 	}
 	VoteSkip   struct{ Sub, PlayID string }
 	UnvoteSkip struct{ Sub, PlayID string }
@@ -315,6 +326,10 @@ func (r *Room) handle(c Cmd) error {
 		return r.addItem(c)
 	case RemoveItem:
 		return r.removeItem(c)
+	case MoveItem:
+		return r.moveItem(c)
+	case MoveMember:
+		return r.moveMember(c)
 	case VoteSkip:
 		return r.vote(c.Sub, c.PlayID, true)
 	case UnvoteSkip:
@@ -457,6 +472,58 @@ func (r *Room) removeItem(c RemoveItem) error {
 		}
 	}
 	return ErrNotFound
+}
+
+func (r *Room) moveItem(c MoveItem) error {
+	q := r.queues[c.Sub]
+	from := slices.IndexFunc(q, func(it Item) bool { return it.ID == c.ItemID })
+	if from < 0 {
+		return ErrNotFound // includes another user's item: only the owner reorders
+	}
+	nq := moved(q, from, c.Index)
+	if nq == nil {
+		return nil
+	}
+	ids := make([]int64, len(nq))
+	for i, it := range nq {
+		ids[i] = it.ID
+	}
+	if err := r.persist(func(tx *store.Store) error { return tx.SetQueueOrder(context.Background(), r.id, c.Sub, ids) }); err != nil {
+		return err
+	}
+	r.queues[c.Sub] = nq
+	return nil
+}
+
+// moveMember changes the order of turns. Index 0 plays next.
+func (r *Room) moveMember(c MoveMember) error {
+	if !c.CanManage {
+		return ErrForbidden
+	}
+	from := slices.Index(r.rotation, c.Member)
+	if from < 0 {
+		return ErrNotFound
+	}
+	rot := moved(r.rotation, from, c.Index)
+	if rot == nil {
+		return nil
+	}
+	if err := r.persist(func(tx *store.Store) error { return tx.SetRotation(context.Background(), r.id, rot) }); err != nil {
+		return err
+	}
+	r.rotation = rot
+	slog.Info("rotation move", "member", c.Member, "index", c.Index)
+	return nil
+}
+
+// moved returns a copy of s with s[from] at index to (clamped), or nil if it
+// would not move.
+func moved[T any](s []T, from, to int) []T {
+	to = max(0, min(to, len(s)-1))
+	if to == from {
+		return nil
+	}
+	return slices.Insert(slices.Delete(slices.Clone(s), from, from+1), to, s[from])
 }
 
 func (r *Room) setQueue(sub string, q []Item) {

@@ -3,6 +3,7 @@ package room
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -149,6 +150,52 @@ func TestRemoveItemRights(t *testing.T) {
 	}
 	if err := e.do(RemoveItem{Sub: "A", ItemID: id}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("remove twice: %v", err)
+	}
+}
+
+func TestMoveItem(t *testing.T) {
+	e := newEnv(t)
+	e.connect("A", "B")
+	e.add("A", "a1", "a2", "a3")
+	ids := func() (mem, db []string) {
+		for _, it := range e.hub.snap().Queues["A"] {
+			mem = append(mem, it.Track.SourceID)
+		}
+		q, _ := e.st.QueueOf(context.Background(), 1, "A")
+		for _, it := range q {
+			db = append(db, it.Track.SourceID)
+		}
+		return
+	}
+	q := e.hub.snap().Queues["A"]
+	if err := e.do(MoveItem{Sub: "B", ItemID: q[2].ID, Index: 0}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("move other's item: %v", err)
+	}
+	e.must(MoveItem{Sub: "A", ItemID: q[2].ID, Index: 0})
+	e.must(MoveItem{Sub: "A", ItemID: q[0].ID, Index: 99}) // clamped to the end
+	mem, db := ids()
+	if want := "[a3 a2 a1]"; fmt.Sprint(mem) != want || fmt.Sprint(db) != want {
+		t.Fatalf("order mem %v db %v, want %s", mem, db, want)
+	}
+}
+
+func TestMoveMember(t *testing.T) {
+	e := newEnv(t)
+	e.connect("A", "B", "C")
+	e.add("A", "a1")
+	e.add("B", "b1")
+	e.add("C", "c1") // nothing plays: rotation [A B C]
+	if err := e.do(MoveMember{Member: "C", Index: 0}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("non-manager move: %v", err)
+	}
+	e.must(MoveMember{CanManage: true, Member: "C", Index: 0})
+	var got []string
+	for _, m := range e.hub.snap().Rotation {
+		got = append(got, m.Sub)
+	}
+	db, _ := e.st.Rotation(context.Background(), 1)
+	if fmt.Sprint(got) != "[C A B]" || fmt.Sprint(db) != "[C A B]" {
+		t.Fatalf("rotation mem %v db %v", got, db)
 	}
 }
 

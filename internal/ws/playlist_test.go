@@ -93,7 +93,7 @@ func TestPlaylistImport(t *testing.T) {
 	}
 
 	expectErr(imp("https://link.deezer.com/s/abc"), "invalid_url", "liens courts")
-	expectErr(imp("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ"), "invalid_url", "playlist")
+	expectErr(imp("https://www.youtube.com/playlist?list=RDCLAK5uy_kmPRjHDECIcuVwnKsx2Ng7fyNgFKWNJFs"), "invalid_url", "playlist")
 	expectErr(imp("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M"), "source_disabled", "")
 	expectErr(imp("https://www.deezer.com/playlist/404"), "playlist_unavailable", "")
 
