@@ -1,7 +1,8 @@
 import { connect } from './ws.js';
 import { srcTag } from './src.js';
 import { initAccount } from './account.js';
-import { h, fill, plural, toast, confirmDialog, loadSession, features, FEATURE_DISABLED } from './ui.js';
+import { h, fill, plural, toast, toastNotice, confirmDialog, loadSession, features, FEATURE_DISABLED } from './ui.js';
+import { _ } from './i18n.js';
 import { slugFromPath, roomUrl, rememberRoom, renderRoomSelect, initRoomSelect, roomGuard } from './rooms.js';
 
 // "/" has no room: it sends you to one (home.js). Everything below is the room page /r/<slug>.
@@ -9,39 +10,40 @@ const slug = slugFromPath();
 if (!slug) { await (await import('./home.js')).run(); await new Promise(() => {}); }
 
 const $ = (id) => document.getElementById(id);
+const MAX_QUEUE = 500, MAX_FOLDERS = 20, MAX_FOLDER_ITEMS = 200;
 const ERRORS = {
-  invalid_url: "Ce lien n'est pas pris en charge. Utilise un lien YouTube ou SoundCloud.",
-  live_not_allowed: 'Les directs et premières ne sont pas acceptés.',
-  not_embeddable: "Cette vidéo n'autorise pas la lecture intégrée.",
-  unavailable: 'Vidéo introuvable ou sans durée.',
-  preview_only: 'SoundCloud ne donne que 30 s de ce morceau.',
-  resolver_unavailable: 'Analyse du lien impossible pour le moment. Réessaie.',
-  queue_full: 'Ta file est pleine (30 morceaux).',
-  not_found: "Ce morceau n'existe plus.",
-  forbidden: "Tu n'as pas le droit de faire ça.",
-  vote_not_allowed: 'Vote impossible pour ce morceau.',
-  busy: 'Le serveur est occupé. Réessaie dans un instant.',
-  bad_request: 'Requête invalide.',
-  internal_error: 'Erreur interne. Réessaie.',
-  last_room: 'Tu ne peux pas quitter ta dernière salle.',
-  room_not_found: "Cette salle n'existe plus.",
-  folder_limit: 'Tu as déjà 20 dossiers.',
-  folder_full: 'Ce dossier est plein (200 morceaux).',
-  name_taken: 'Tu as déjà un dossier avec ce nom.',
-  invalid_name: 'Le nom doit faire entre 1 et 40 caractères.',
-  source_disabled: 'Navidrome n’est pas configuré.',
-  nd_error: 'Navidrome ne répond pas. Réessaie.',
+  invalid_url: _("Ce lien n'est pas pris en charge. Utilise un lien YouTube ou SoundCloud."),
+  live_not_allowed: _('Les directs et premières ne sont pas acceptés.'),
+  not_embeddable: _("Cette vidéo n'autorise pas la lecture intégrée."),
+  unavailable: _('Vidéo introuvable ou sans durée.'),
+  preview_only: _('SoundCloud ne donne que 30 s de ce morceau.'),
+  resolver_unavailable: _('Analyse du lien impossible pour le moment. Réessaie.'),
+  queue_full: _('Ta file est pleine ({n} morceaux).', { n: MAX_QUEUE }),
+  not_found: _("Ce morceau n'existe plus."),
+  forbidden: _("Tu n'as pas le droit de faire ça."),
+  vote_not_allowed: _('Vote impossible pour ce morceau.'),
+  busy: _('Le serveur est occupé. Réessaie dans un instant.'),
+  bad_request: _('Requête invalide.'),
+  internal_error: _('Erreur interne. Réessaie.'),
+  last_room: _('Tu ne peux pas quitter ta dernière salle.'),
+  room_not_found: _("Cette salle n'existe plus."),
+  folder_limit: _('Tu as déjà {n} dossiers.', { n: MAX_FOLDERS }),
+  folder_full: _('Ce dossier est plein ({n} morceaux).', { n: MAX_FOLDER_ITEMS }),
+  name_taken: _('Tu as déjà un dossier avec ce nom.'),
+  invalid_name: _('Le nom doit faire entre 1 et 40 caractères.'),
+  source_disabled: _('Navidrome n’est pas configuré.'),
+  nd_error: _('Navidrome ne répond pas. Réessaie.'),
   feature_disabled: FEATURE_DISABLED,
-  playlist_unavailable: 'Playlist privée, éditoriale ou générée : import impossible.',
+  playlist_unavailable: _('Playlist privée, éditoriale ou générée : import impossible.'),
+  playlist_empty: _('Ce dossier est vide : ajoute des morceaux avant d’en faire ta playlist active.'),
 };
 // Codes whose meaning differs for playlist.import (source_disabled is Navidrome elsewhere).
 const IMPORT_ERRORS = {
-  invalid_url: "Ce lien n'est pas une playlist YouTube, Deezer ou Spotify.",
-  source_disabled: "Spotify n'est pas configuré.",
-  busy: 'Un import est déjà en cours.',
+  invalid_url: _("Ce lien n'est pas une playlist YouTube, Deezer ou Spotify."),
+  source_disabled: _("Spotify n'est pas configuré."),
+  busy: _('Un import est déjà en cours.'),
 };
 const FATAL = [4001, 4003, 4004];
-const MAX_QUEUE = 30, MAX_FOLDERS = 20, MAX_FOLDER_ITEMS = 200;
 
 let state = null;          // last `state` of the current connection
 let clockOffset = 0;       // server_time - Date.now(), measured when the state arrived
@@ -95,12 +97,12 @@ const ws = connect({
     conn = s; renderStrips(); renderStale();
   },
   onFatal: (code) => {
-    if (code === 4004) { guard.gone(leaving ? 'Tu as quitté cette salle.' : 'Tu as été retiré de cette salle.', ''); return; }
+    if (code === 4004) { guard.gone(leaving ? _('Tu as quitté cette salle.') : _('Tu as été retiré de cette salle.'), ''); return; }
     fatalCode = code; renderStrips(); renderStale();
   },
   onMessage: (m) => {
     if (m.type === 'state') onState(m);
-    else if (m.type === 'notice') toast(m.message, m.level);
+    else if (m.type === 'notice') toastNotice(m);
     else if (m.type === 'rooms') onRooms(m.rooms);
     else if (m.type === 'folders') onFolders(m);
     else if (m.type === 'search_results') onResults(m);
@@ -113,7 +115,7 @@ const ws = connect({
 });
 
 function send(msg) {
-  if (!ws.send(msg)) { toast('Connexion perdue, action non envoyée.', 'warn'); return false; }
+  if (!ws.send(msg)) { toast(_('Connexion perdue, action non envoyée.'), 'warn'); return false; }
   return true;
 }
 
@@ -123,12 +125,12 @@ function onRooms(list) {
   if (!Array.isArray(list)) return;
   guard.setRooms(list);
   renderRoomSelect(list, slug);
-  if (leaving && !list.some((r) => r.slug === slug)) guard.gone('Tu as quitté cette salle.', '', list);
+  if (leaving && !list.some((r) => r.slug === slug)) guard.gone(_('Tu as quitté cette salle.'), '', list);
 }
 
 function onError(m) {
   if (m.code === 'incompatible_version') { fatalCode = 'version'; renderStrips(); return; }
-  const text = ERRORS[m.code] || m.message || 'Erreur.';
+  const text = ERRORS[m.code] || m.message || _('Erreur.');
   if (afterCreate?.id === m.request_id) afterCreate = null;
   saves.delete(m.request_id);
   if (sp.req && sp.req === m.request_id) { spotifyFailed(m.code, text, m.message); return; }
@@ -147,6 +149,7 @@ function onError(m) {
 }
 
 function onState(s) {
+  if (!('my_queue' in s)) s.my_queue = state?.my_queue ?? []; // left out when unchanged: keep the same array
   state = s;
   clockOffset = s.server_time - Date.now();
   // Mark items added since the previous state as new (not on the first state).
@@ -160,6 +163,7 @@ function onState(s) {
   render();
 }
 let prevIds = new Set();
+let shownPlaylist = 0; // active playlist the folders were last drawn with
 
 // --- add area: one field, search on submit, or a pasted link ---
 const searchEmpty = () => Object.fromEntries(Object.keys(SOURCES).map((k) => [k, {}]));
@@ -175,7 +179,7 @@ function showAddError(text) {
 }
 function syncAddBtn() {
   if (pending) return;
-  $('add-btn').textContent = isUrl($('add-q').value.trim()) ? 'Ajouter le lien' : 'Chercher';
+  $('add-btn').textContent = isUrl($('add-q').value.trim()) ? _('Ajouter le lien') : _('Chercher');
 }
 function endPending(ok) {
   clearTimeout(pending.timer);
@@ -192,17 +196,17 @@ function addLink(url) {
   pending = {
     id, before: state?.my_queue.length ?? 0, playId: state?.now?.play_id ?? '',
     // yt-dlp can take up to 20 s; after that, stop waiting.
-    timer: setTimeout(() => { if (pending) { endPending(false); showAddError('Pas de réponse du serveur. Vérifie ta file et réessaie.'); } }, 25000),
+    timer: setTimeout(() => { if (pending) { endPending(false); showAddError(_('Pas de réponse du serveur. Vérifie ta file et réessaie.')); } }, 25000),
   };
-  $('add-btn').disabled = true; $('add-btn').textContent = 'Analyse du lien…'; $('add-q').readOnly = true;
+  $('add-btn').disabled = true; $('add-btn').textContent = _('Analyse du lien…'); $('add-q').readOnly = true;
 }
 $('add-form').addEventListener('submit', (ev) => {
   ev.preventDefault();
   if (pending) return;
   const q = $('add-q').value.trim();
-  if (!q) { showAddError('Écris un titre ou colle un lien pour continuer.'); $('add-q').focus(); return; }
+  if (!q) { showAddError(_('Écris un titre ou colle un lien pour continuer.')); $('add-q').focus(); return; }
   if (isUrl(q)) { const pl = playlistOf(q); if (pl) showChoice(pl, q); else addLink(q); return; }
-  if (q.length > 100) { showAddError('Une recherche fait 100 caractères au maximum.'); $('add-q').focus(); return; }
+  if (q.length > 100) { showAddError(_('Une recherche fait 100 caractères au maximum.')); $('add-q').focus(); return; }
   showAddError('');
   runSearch(search.active, q, true);
 });
@@ -221,7 +225,7 @@ function runSearch(src, q, force) {
   t.error = null; t.results = null; t.req = id;
   t.timer = setTimeout(() => {
     if (t.req !== id) return;
-    t.req = null; t.error = 'Pas de réponse du serveur. Réessaie.'; search.dead.add(id); renderSearch();
+    t.req = null; t.error = _('Pas de réponse du serveur. Réessaie.'); search.dead.add(id); renderSearch();
   }, 25000);
   renderSearch();
 }
@@ -264,14 +268,14 @@ function addByKey(key) {
   if (!send({ type: 'queue.add', request_id: id, track: key })) return;
   adding.set(key, {
     id, before: state?.my_queue.length ?? 0, playId: state?.now?.play_id ?? '',
-    timer: setTimeout(() => { if (adding.has(key)) { endAdd(key, false); toast('Pas de réponse du serveur. Vérifie ta file et réessaie.', 'warn'); } }, 25000),
+    timer: setTimeout(() => { if (adding.has(key)) { endAdd(key, false); toast(_('Pas de réponse du serveur. Vérifie ta file et réessaie.'), 'warn'); } }, 25000),
   });
   renderSearch();
 }
 function endAdd(key, ok) {
   clearTimeout(adding.get(key)?.timer);
   adding.delete(key);
-  if (ok) toast('Ajouté à ta file.');
+  if (ok) toast(_('Ajouté à ta file.'));
   renderSearch();
 }
 
@@ -287,7 +291,7 @@ function resultRow(r) {
       // aria-disabled, not disabled: the button keeps keyboard focus while the row is busy.
       h('button', {
         type: 'button', class: 'btn btn--small btn--ghost', 'data-focus': 'add-' + key, 'aria-disabled': busy ? 'true' : null,
-        'aria-label': `Ajouter ${t.title} à ma file`, text: busy ? 'Ajout…' : 'Ajouter', onclick: () => addByKey(key),
+        'aria-label': _('Ajouter {title} à ma file', { title: t.title }), text: busy ? _('Ajout…') : _('Ajouter'), onclick: () => addByKey(key),
       }),
       saveButton(t, 'save-r-' + key, key)));
   dragSource(row, { kind: 'result', ref: key });
@@ -308,10 +312,10 @@ function renderSearch() {
   const st = $('search-status');
   st.classList.toggle('is-error', !!t.error);
   let text = '';
-  if (t.req) text = `Recherche sur ${label}…` + (a === 'nd' ? '' : ' Cela peut prendre quelques secondes.');
+  if (t.req) text = _('Recherche sur {source}…', { source: label }) + (a === 'nd' ? '' : _(' Cela peut prendre quelques secondes.'));
   else if (t.error) text = t.error;
-  else if (t.results) text = t.results.length ? `${plural(t.results.length, 'résultat', 'résultats')} sur ${label} pour « ${search.q} »` : `Aucun résultat sur ${label} pour « ${search.q} ».`;
-  else text = search.q ? `Valide pour chercher « ${search.q} » sur ${label}.` : 'Tape un titre ou un artiste puis valide avec Entrée. Colle un lien pour l’ajouter directement.';
+  else if (t.results) text = t.results.length ? _('{count} sur {source} pour « {q} »', { count: plural(t.results.length, 'résultat', 'résultats'), source: label, q: search.q }) : _('Aucun résultat sur {source} pour « {q} ».', { source: label, q: search.q });
+  else text = search.q ? _('Valide pour chercher « {q} » sur {source}.', { q: search.q, source: label }) : _('Tape un titre ou un artiste puis valide avec Entrée. Colle un lien pour l’ajouter directement.');
   if (st.textContent !== text) st.textContent = text;
   fill($('results'), (t.results || []).map(resultRow));
 }
@@ -323,12 +327,12 @@ $('btn-vote').addEventListener('click', () => {
   send({ type: state.vote.i_voted ? 'vote.unskip' : 'vote.skip', play_id: state.now.play_id });
 });
 $('btn-leave').addEventListener('click', async () => {
-  if (await confirmDialog('Quitter la rotation ?', 'Ta file sera vidée. Tu restes membre de la salle et tu pourras revenir en ajoutant un nouveau lien.', 'Je pars')) send({ type: 'leave' });
+  if (await confirmDialog(_('Quitter la rotation ?'), _('Ta file sera vidée et ta playlist active arrêtée. Tu restes membre de la salle et tu pourras revenir en ajoutant un nouveau lien.'), _('Je pars'))) send({ type: 'leave' });
 });
 $('btn-room-leave').addEventListener('click', async () => {
-  const ok = await confirmDialog('Quitter cette salle ?',
-    '« Je pars » te retire seulement de la rotation : tu restes membre de la salle. Quitter la salle supprime ton appartenance : tu ne la verras plus dans tes salles et il te faudra un nouveau lien d’invitation pour y revenir.',
-    'Quitter la salle');
+  const ok = await confirmDialog(_('Quitter cette salle ?'),
+    _('« Je pars » te retire seulement de la rotation : tu restes membre de la salle. Quitter la salle supprime ton appartenance : tu ne la verras plus dans tes salles et il te faudra un nouveau lien d’invitation pour y revenir.'),
+    _('Quitter la salle'));
   if (ok) { leaving = true; if (!send({ type: 'room.leave' })) leaving = false; }
 });
 
@@ -349,6 +353,7 @@ function render() {
   renderStrips();
   renderRotation();
   renderQueue();
+  if (state.me.active_playlist !== shownPlaylist) { shownPlaylist = state.me.active_playlist; renderFolders(); }
   $('btn-leave').hidden = !s.me.in_rotation;
   renderStale();
   mirrorUpdate();
@@ -364,9 +369,9 @@ function renderOnAir() {
   $('onair-meta').hidden = !n;
   const title = $('onair-title');
   if (!n) {
-    title.textContent = 'Rien en lecture';
+    title.textContent = _('Rien en lecture');
     $('onair-meta').hidden = false;
-    $('onair-uploader').textContent = state.rotation.length ? 'La suite arrive.' : 'Ajoute un lien pour lancer la file.';
+    $('onair-uploader').textContent = state.rotation.length ? _('La suite arrive.') : _('Ajoute un lien pour lancer la file.');
     $('onair-owner').parentElement.hidden = true;
     return;
   }
@@ -374,7 +379,7 @@ function renderOnAir() {
   const url = safeUrl(n.track.url);
   title.replaceChildren(url ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', text: n.track.title }) : n.track.title);
   $('onair-uploader').replaceChildren(srcTag(n.track.source), n.track.uploader);
-  $('onair-owner').textContent = isMine ? 'toi' : n.owner.name;
+  $('onair-owner').textContent = isMine ? _('toi') : n.owner.name;
   $('t-total').textContent = fmt(n.track.duration_s);
   const canSkip = isMine || state.me.is_admin || state.me.can_manage;
   $('btn-skip').hidden = !canSkip;
@@ -385,32 +390,32 @@ function renderOnAir() {
     const b = $('btn-vote');
     // Only rotation members vote. aria-disabled (not disabled) keeps the button focusable so the hint is read.
     const canVote = state.me.in_rotation;
-    b.textContent = v.i_voted ? 'Retirer mon vote' : 'Voter pour passer';
+    b.textContent = v.i_voted ? _('Retirer mon vote') : _('Voter pour passer');
     b.setAttribute('aria-pressed', String(v.i_voted));
     b.setAttribute('aria-disabled', String(!canVote));
     $('vote-hint').hidden = canVote;
     $('vote-count').textContent = `${v.count} / ${v.threshold}`;
-    $('vote-voters').textContent = v.voters.length ? 'Ont voté : ' + v.voters.join(', ') : 'Personne n’a voté.';
+    $('vote-voters').textContent = v.voters.length ? _('Ont voté : {names}', { names: v.voters.join(', ') }) : _('Personne n’a voté.');
   }
 }
 
 function renderStrips() {
   const msgs = [];
-  if (fatalCode === 4003) msgs.push(['warn', 'Ta session a expiré.', h('a', { href: '/login', text: 'Se reconnecter' })]);
+  if (fatalCode === 4003) msgs.push(['warn', _('Ta session a expiré.'), h('a', { href: '/login', text: _('Se reconnecter') })]);
   else if (fatalCode === "version" || fatalCode === 4001) {
-    msgs.push(['warn', 'Connexion fermée. ',
-      h('a', { href: location.pathname, text: 'Recharger la page' })]);
+    msgs.push(['warn', _('Connexion fermée. '),
+      h('a', { href: location.pathname, text: _('Recharger la page') })]);
   } else if (conn.state === 'retry' || conn.state === 'connecting') {
-    msgs.push(['warn', state ? 'Connexion perdue, nouvelle tentative en cours. Les infos affichées peuvent être périmées.' : 'Connexion au serveur…']);
+    msgs.push(['warn', state ? _('Connexion perdue, nouvelle tentative en cours. Les infos affichées peuvent être périmées.') : _('Connexion au serveur…')]);
   }
   if (state) {
     const g = state.me.grace_remaining_s;
-    if (g != null) msgs.push(['warn', `Reconnexion en cours : tu quittes la rotation dans ${g} s si tu ne reviens pas.`]);
-    if (!state.room.player_online) msgs.push(['warn', 'Le lecteur de la salle est hors ligne : rien ne sera diffusé.']);
-    else if (state.room.player_stalled) msgs.push(['warn', 'Le lecteur ne répond plus depuis un moment.']);
-    if (state.room.paused) msgs.push(['info', 'Lecture en pause par un gestionnaire.']);
+    if (g != null) msgs.push(['warn', _('Reconnexion en cours : tu quittes la rotation dans {s} s si tu ne reviens pas.', { s: g })]);
+    if (!state.room.player_online) msgs.push(['warn', _('Le lecteur de la salle est hors ligne : rien ne sera diffusé.')]);
+    else if (state.room.player_stalled) msgs.push(['warn', _('Le lecteur ne répond plus depuis un moment.')]);
+    if (state.room.paused) msgs.push(['info', _('Lecture en pause par un gestionnaire.')]);
   }
-  if (newVersion) msgs.push(['info', 'Nouvelle version disponible — ', h('button', { type: 'button', class: 'btn btn--small btn--quiet', 'data-focus': 'reload', text: 'Recharger', onclick: () => location.reload() })]);
+  if (newVersion) msgs.push(['info', _('Nouvelle version disponible — '), h('button', { type: 'button', class: 'btn btn--small btn--quiet', 'data-focus': 'reload', text: _('Recharger'), onclick: () => location.reload() })]);
   fill($('strips'), msgs.map(([lvl, text, extra]) => h('p', { class: `strip strip--${lvl}` }, text, extra)));
 }
 
@@ -428,7 +433,7 @@ function titleOf(t) {
 function saveButton(t, key, ref = trackRef(t)) {
   const b = h('button', {
     type: 'button', class: 'btn btn--small btn--quiet', 'data-focus': key, 'aria-haspopup': 'menu',
-    'aria-label': `Ranger ${t.title} dans un dossier`, text: 'Ranger',
+    'aria-label': _('Ranger {title} dans un dossier', { title: t.title }), text: _('Ranger'),
   });
   b.addEventListener('click', () => openSaveMenu(b, ref));
   return b;
@@ -438,9 +443,9 @@ function saveButton(t, key, ref = trackRef(t)) {
 let etaEls = [];   // [{el, i, mine}] updated every tick without touching the rest of the DOM
 function fmtEta(s) {
   const m = Math.round(s / 60);
-  if (m < 1) return 'dans moins d’une minute';
-  if (m < 60) return `dans ~${m} min`;
-  return `dans ~${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}`;
+  if (m < 1) return _('dans moins d’une minute');
+  if (m < 60) return _('dans ~{m} min', { m });
+  return _('dans ~{h} h {m}', { h: Math.floor(m / 60), m: String(m % 60).padStart(2, '0') });
 }
 function updateEtas() {
   if (!state) return;
@@ -448,7 +453,7 @@ function updateEtas() {
   let acc = n ? Math.max(0, n.track.duration_s - expectedPos()) : 0;
   const etas = state.rotation.map((r) => { const v = acc; acc += r.next?.duration_s || 0; return v; });
   for (const { el, i, mine } of etaEls) {
-    const t = (mine ? 'Tu passes ' : '') + fmtEta(etas[i]);
+    const t = mine ? _('Tu passes {eta}', { eta: fmtEta(etas[i]) }) : fmtEta(etas[i]);
     if (el.textContent !== t) el.textContent = t;
   }
 }
@@ -458,15 +463,16 @@ function renderRotation() {
   $('rotation-meta').textContent = rotation.length ? plural(rotation.length, 'personne', 'personnes') : '';
   const hint = $('rotation-hint');
   hint.hidden = rotation.length > 0 && me.in_rotation;
-  hint.textContent = !rotation.length ? 'Personne dans la rotation.' : 'Ajoute un morceau pour entrer dans la rotation.';
+  hint.textContent = !rotation.length ? _('Personne dans la rotation.') : _('Ajoute un morceau pour entrer dans la rotation.');
   etaEls = [];
   fill($('rotation'), rotation.map((r, i) => {
     const mine = r.sub === me.sub, nx = r.next;
     const li = h('li', { class: mine ? 'is-me' : null, 'aria-current': mine ? 'true' : null },
       h('span', { class: 'rotation__rank', text: String(i + 1) }),
-      h('span', { class: 'rotation__name', text: mine ? `${r.name} (moi)` : r.name }),
+      h('span', { class: 'rotation__name', text: mine ? _('{name} (moi)', { name: r.name }) : r.name }),
       h('span', { class: 'rotation__len' }, plural(r.queue_len, 'morceau', 'morceaux'),
-        manage && i > 0 ? upButton(`Faire passer ${r.name} avant ${rotation[i - 1].name}`, 'up-r-' + r.sub, () => moveMember(r.sub, i - 1)) : null));
+        r.playlist ? h('span', { class: 'tag tag--quiet', title: _('Sa playlist active joue quand sa file est vide'), text: _('+ playlist') }) : null,
+        manage && i > 0 ? upButton(_('Faire passer {name} avant {prev}', { name: r.name, prev: rotation[i - 1].name }), 'up-r-' + r.sub, () => moveMember(r.sub, i - 1)) : null));
     if (manage) { // drag a person onto another to take their place in the order of turns
       dragSource(li, { kind: 'member', sub: r.sub });
       dropZone(li, (d) => d.kind === 'member' && d.sub !== r.sub, (d) => moveMember(d.sub, i));
@@ -482,64 +488,101 @@ function renderRotation() {
         saveButton(nx, 'save-next-' + r.sub));
       dragSource(blk, { kind: 'track', ref: trackRef(nx) });
       li.append(eta, blk);
-    } else li.append(h('span', { class: 'rotation__eta rotation__eta--none', text: 'Rien en attente.' }));
+    } else li.append(h('span', { class: 'rotation__eta rotation__eta--none', text: _('Rien en attente.') }));
     return li;
   }));
   updateEtas();
 }
 
-const XICON = () => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 14 14'); s.setAttribute('aria-hidden', 'true');
-  const p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('d', 'M2 2l10 10M12 2L2 12'); s.append(p); return s; };
-const CHEVRON = () => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 14 14'); s.setAttribute('aria-hidden', 'true');
-  const p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('d', 'M5 2l5 5-5 5'); s.append(p); return s; };
+const svgIcon = (d) => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 14 14'); s.setAttribute('aria-hidden', 'true');
+  const p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('d', d); s.append(p); return s; };
+const XICON = () => svgIcon('M2 2l10 10M12 2L2 12');
+const CHEVRON = () => svgIcon('M5 2l5 5-5 5');
+const UPICON = () => svgIcon('M2 9l5-5 5 5');
+const TOPICON = () => svgIcon('M2 2h10M2 11l5-5 5 5');
+const BOTTOMICON = () => svgIcon('M2 12h10M2 3l5 5 5-5');
+const iconButton = (cls, label, title, key, onclick, icon) =>
+  h('button', { type: 'button', class: 'btn btn--small queue__rm ' + cls, 'data-focus': key, 'aria-label': label, title, onclick }, icon);
+const upButton = (label, key, onclick) => iconButton('queue__up', label, _('Monter'), key, onclick, UPICON());
+const moveItem = (id, index) => send({ type: 'queue.move', request_id: rid(), item_id: id, index });
+const moveMember = (sub, index) => send({ type: 'rotation.move', request_id: rid(), sub, index });
 
-const UPICON = () => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 14 14'); s.setAttribute('aria-hidden', 'true');
-  const p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('d', 'M2 9l5-5 5 5'); s.append(p); return s; };
-const upButton = (label, key, onclick) => h('button', { type: 'button', class: 'btn btn--small queue__rm queue__up', 'data-focus': key, 'aria-label': label, title: 'Monter', onclick }, UPICON());
-const moveItem = (id, index) => send({ type: 'queue.move', request_id: 'r' + ++reqSeq, item_id: id, index });
-const moveMember = (sub, index) => send({ type: 'rotation.move', request_id: 'r' + ++reqSeq, sub, index });
-
+// --- Ma file. Rows are cached by item: a state that leaves my queue alone
+// costs nothing, a move only reorders nodes, even with hundreds of tracks. ---
+let queueRows = new Map(), shownQueue = null;
+function queueRow(it) {
+  const t = it.track, id = it.item_id;
+  const li = h('li', { draggable: 'true', 'data-qid': id },
+    thumbOf(t),
+    h('div', { class: 'queue__text' },
+      h('p', { class: 'queue__title' }, titleOf(t)),
+      h('p', { class: 'queue__by' }, srcTag(t.source), newIds.has(id) ? h('span', { class: 'tag', text: _('nouveau') }) : null, t.uploader)),
+    h('span', { class: 'queue__dur', text: fmt(t.duration_s) }),
+    h('div', { class: 'queue__acts' },
+      iconButton('queue__up queue__top', _('Mettre {title} en haut de ma file', { title: t.title }), _('En haut'), 'top-q-' + id, () => moveItem(id, 0), TOPICON()),
+      iconButton('queue__up queue__bottom', _('Mettre {title} en bas de ma file', { title: t.title }), _('En bas'), 'bot-q-' + id, () => moveItem(id, MAX_QUEUE), BOTTOMICON()),
+      saveButton(t, 'save-q-' + id),
+      iconButton('', _('Retirer {title}', { title: t.title }), _('Retirer'), 'rm-' + id,
+        () => send({ type: 'queue.remove', request_id: rid(), item_id: id }), XICON())));
+  li.trackRef = trackRef(t);
+  return li;
+}
 function renderQueue() {
-  const q = state.my_queue;
+  const q = state.my_queue, pl = activeFolder();
   $('queue-meta').textContent = `${q.length} / ${MAX_QUEUE}`;
   $('queue-empty').hidden = q.length > 0;
+  $('queue-empty').textContent = pl
+    ? _('Rien en attente : ta playlist active « {name} » joue à ton tour.', { name: pl.name })
+    : _('Rien en attente. Cherche un morceau ou colle un lien ci-dessus pour entrer dans la rotation.');
+  $('queue-shuffle').hidden = q.length < 2;
+  $('queue-clear').hidden = q.length === 0;
+  $('playlist-bar').hidden = !pl;
+  if (pl) $('playlist-name').textContent = pl.name;
+  if (q === shownQueue) return;
+  shownQueue = q;
+  const rows = new Map();
   fill($('queue'), q.map((it, i) => {
-    const t = it.track;
-    const li = h('li', {},
-      thumbOf(t),
-      h('div', { class: 'queue__text' },
-        h('p', { class: 'queue__title' }, titleOf(t)),
-        h('p', { class: 'queue__by' }, srcTag(t.source), newIds.has(it.item_id) ? h('span', { class: 'tag', text: 'nouveau' }) : null, t.uploader)),
-      h('span', { class: 'queue__dur', text: fmt(t.duration_s) }),
-      h('div', { class: 'queue__acts' },
-        i > 0 ? upButton(`Monter ${t.title}`, 'up-q-' + it.item_id, () => moveItem(it.item_id, i - 1)) : null,
-        saveButton(t, 'save-q-' + it.item_id),
-        h('button', {
-          type: 'button', class: 'btn btn--small queue__rm', 'data-focus': 'rm-' + it.item_id, 'aria-label': `Retirer ${t.title}`, title: 'Retirer',
-          onclick: () => send({ type: 'queue.remove', request_id: 'r' + ++reqSeq, item_id: it.item_id }),
-        }, XICON())));
-    dragSource(li, { kind: 'track', ref: trackRef(t), qid: it.item_id }); // qid: also reorders within the queue
-    dropZone(li, (d) => d.qid && d.qid !== it.item_id, (d) => moveItem(d.qid, i));
+    const key = it.item_id + (newIds.has(it.item_id) ? 'n' : ''); // the "nouveau" tag is part of the row
+    const li = queueRows.get(key) ?? queueRow(it);
+    rows.set(key, li);
+    li.dataset.i = i;
+    li.classList.toggle('is-first', i === 0);
+    li.classList.toggle('is-last', i === q.length - 1);
     return li;
   }));
+  queueRows = rows;
 }
+$('queue-shuffle').addEventListener('click', () => send({ type: 'queue.shuffle', request_id: rid() }));
+$('queue-clear').addEventListener('click', async () => {
+  const n = state?.my_queue.length;
+  if (n && await confirmDialog(_('Vider ta file ?'), _('{count} seront retirés de ta file.', { count: plural(n, 'morceau', 'morceaux') }), _('Vider'))) {
+    send({ type: 'queue.clear', request_id: rid() });
+  }
+});
+
+// --- active playlist: one of my folders plays at my turn when my queue is empty, and loops ---
+const activeFolder = () => (state?.me.active_playlist && folders?.find((f) => f.id === state.me.active_playlist)) || null;
+const setPlaylist = (fid) => send(fid ? { type: 'playlist.activate', request_id: rid(), folder_id: fid } : { type: 'playlist.deactivate', request_id: rid() });
+$('playlist-stop').addEventListener('click', () => setPlaylist(0));
 
 // --- drag and drop (desktop). Every drag has a button alternative. ---
-let drag = null; // payload of the drag in progress: {kind:'track',ref} | {kind:'item',fid,entry} | {kind:'folder',fid}
+let drag = null; // payload of the drag in progress: {kind:'track',ref,qid?} | {kind:'item',fid,entry} | {kind:'folder',fid} | {kind:'result',ref} | {kind:'member',sub}
+function startDrag(ev, el, payload) {
+  ev.stopPropagation();
+  drag = payload;
+  if (!drag) { ev.preventDefault(); return; }
+  ev.dataTransfer.effectAllowed = 'copyMove';
+  ev.dataTransfer.setData('application/x-teubby', JSON.stringify(drag)); // Firefox needs data to start a drag
+  el.classList.add('is-dragging');
+}
+function endDrag(el) {
+  drag = null; el.classList.remove('is-dragging');
+  for (const z of document.querySelectorAll('.is-drop, .is-drop-before, .is-drop-after')) z.classList.remove('is-drop', 'is-drop-before', 'is-drop-after');
+}
 function dragSource(el, payload) {
   el.draggable = true;
-  el.addEventListener('dragstart', (ev) => {
-    ev.stopPropagation();
-    drag = typeof payload === 'function' ? payload() : payload;
-    if (!drag) { ev.preventDefault(); return; }
-    ev.dataTransfer.effectAllowed = 'copy';
-    ev.dataTransfer.setData('application/x-teubby', JSON.stringify(drag)); // Firefox needs data to start a drag
-    el.classList.add('is-dragging');
-  });
-  el.addEventListener('dragend', () => {
-    drag = null; el.classList.remove('is-dragging');
-    for (const z of document.querySelectorAll('.is-drop')) z.classList.remove('is-drop');
-  });
+  el.addEventListener('dragstart', (ev) => startDrag(ev, el, typeof payload === 'function' ? payload() : payload));
+  el.addEventListener('dragend', () => endDrag(el));
 }
 function dropZone(el, accept, onDrop) {
   el.addEventListener('dragover', (ev) => {
@@ -551,6 +594,41 @@ function dropZone(el, accept, onDrop) {
     if (!drag || !accept(drag)) return;
     ev.preventDefault(); el.classList.remove('is-drop');
     const d = drag; drag = null; onDrop(d);
+  });
+}
+
+// Reordering my queue: one set of listeners on the list, whatever its length.
+// A line above or below the hovered row shows where the track lands.
+{
+  const list = $('queue');
+  let mark = null; // {li, after}
+  const unmark = () => { mark?.li.classList.remove('is-drop-before', 'is-drop-after'); mark = null; };
+  const rowOf = (ev) => ev.target.closest?.('#queue > li');
+  list.addEventListener('dragstart', (ev) => {
+    const li = rowOf(ev);
+    if (li) startDrag(ev, li, { kind: 'track', ref: li.trackRef, qid: Number(li.dataset.qid) }); // kind track: can also be saved in a folder
+  });
+  list.addEventListener('dragend', (ev) => { const li = rowOf(ev); if (li) endDrag(li); unmark(); });
+  list.addEventListener('dragover', (ev) => {
+    const li = rowOf(ev);
+    if (!drag?.qid || !li) return;
+    ev.preventDefault(); ev.dataTransfer.dropEffect = 'move';
+    const r = li.getBoundingClientRect(), after = ev.clientY > r.top + r.height / 2;
+    if (mark?.li === li && mark.after === after) return;
+    unmark();
+    mark = { li, after };
+    li.classList.add(after ? 'is-drop-after' : 'is-drop-before');
+  });
+  list.addEventListener('dragleave', (ev) => { if (!list.contains(ev.relatedTarget)) unmark(); });
+  list.addEventListener('drop', (ev) => {
+    if (!drag?.qid || !mark) return;
+    ev.preventDefault();
+    const from = state.my_queue.findIndex((it) => it.item_id === drag.qid);
+    let to = Number(mark.li.dataset.i) + (mark.after ? 1 : 0);
+    if (from < to) to--; // the index once the track has left its place
+    const qid = drag.qid;
+    unmark(); drag = null;
+    if (from >= 0 && to !== from) moveItem(qid, to);
   });
 }
 dropZone(document.querySelector('.panel--queue'), (d) => ['item', 'folder', 'result'].includes(d.kind),
@@ -566,11 +644,11 @@ function openSaveMenu(anchor, ref) {
   menuKey = key;
   const item = (text, run, extra) => h('button', { type: 'button', role: 'menuitem', class: 'menu__item', onclick: () => { menu.hidePopover(); run(); } }, text, extra);
   menu.replaceChildren(
-    h('div', { class: 'menu__title', role: 'presentation', text: 'Ranger dans…' }),
+    h('div', { class: 'menu__title', role: 'presentation', text: _('Ranger dans…') }),
     ...(folders || []).map((f) => item(f.name, () => saveTrack(f, ref), h('span', { class: 'menu__count', text: String(f.items.length) }))),
     h('div', { class: 'menu__sep', role: 'separator' }),
-    item('Nouveau dossier…', async () => {
-      const name = await nameDialog('Nouveau dossier', 'Créer', '');
+    item(_('Nouveau dossier…'), async () => {
+      const name = await nameDialog(_('Nouveau dossier'), _('Créer'), '');
       if (name) createFolder(name, (f) => saveTrack(f, ref));
     }));
   menu.showPopover();
@@ -635,9 +713,10 @@ function onFolders(m) {
   saveOpen();
   for (const [, s] of saves) {
     const f = folders.find((x) => x.id === s.fid);
-    if (f && f.items.length > s.before) toast(`Rangé dans « ${f.name} ».`);
+    if (f && f.items.length > s.before) toast(_('Rangé dans « {name} ».', { name: f.name }));
   }
   saves.clear();
+  if (state) renderQueue(); // the active playlist's name comes from the folders
   for (const [fid, p] of [...fpending]) {
     const f = folders.find((x) => x.id === fid);
     if (!f || f.items.length !== p.before) endFolderAdd(fid, true, true);
@@ -676,24 +755,34 @@ function endFolderAdd(fid, ok, silent) {
 function addByUrl(f) {
   if (fpending.has(f.id)) return;
   const url = (drafts.get(f.id) || '').trim();
-  if (!url) { ferrors.set(f.id, 'Colle un lien pour continuer.'); renderFolders(); return; }
+  if (!url) { ferrors.set(f.id, _('Colle un lien pour continuer.')); renderFolders(); return; }
   if (!/^https?:\/\//i.test(url)) { ferrors.set(f.id, ERRORS.invalid_url); renderFolders(); return; }
   ferrors.delete(f.id);
   const id = rid();
   if (!send({ type: 'folder.add', request_id: id, folder_id: f.id, url })) return;
   // yt-dlp can take up to 20 s; after that, stop waiting.
-  fpending.set(f.id, { id, before: f.items.length, timer: setTimeout(() => { ferrors.set(f.id, 'Pas de réponse du serveur. Vérifie le dossier et réessaie.'); endFolderAdd(f.id, false); }, 25000) });
+  fpending.set(f.id, { id, before: f.items.length, timer: setTimeout(() => { ferrors.set(f.id, _('Pas de réponse du serveur. Vérifie le dossier et réessaie.')); endFolderAdd(f.id, false); }, 25000) });
   renderFolders();
 }
 
 function folderNode(f) {
   const open = openSet.has(f.id), bodyId = 'fbody-' + f.id, busy = fpending.has(f.id);
-  const li = h('li', { class: 'folder' + (open ? ' is-open' : '') });
+  const active = state?.me.active_playlist === f.id;
+  const li = h('li', { class: 'folder' + (open ? ' is-open' : '') + (active ? ' is-active' : '') });
   const head = h('div', { class: 'folder__head' },
     h('button', { type: 'button', class: 'folder__toggle', 'data-focus': 'ft-' + f.id, 'aria-expanded': String(open), 'aria-controls': open ? bodyId : null, onclick: () => setOpen(f.id, !open) },
       CHEVRON(),
-      h('span', { class: 'folder__name', text: f.name }),
-      h('span', { class: 'folder__count', text: plural(f.items.length, 'morceau', 'morceaux') })));
+      h('span', { class: 'folder__name' }, active ? h('span', { class: 'tag', text: _('playlist active') }) : null, f.name),
+      h('span', { class: 'folder__count', text: plural(f.items.length, 'morceau', 'morceaux') })),
+    // aria-pressed: a toggle; an empty folder cannot become the playlist (aria-disabled keeps it focusable)
+    h('button', {
+      type: 'button', class: 'btn btn--small btn--quiet folder__play', 'data-focus': 'fpl-' + f.id, 'aria-pressed': String(active),
+      'aria-disabled': !active && !f.items.length ? 'true' : null,
+      title: _('Quand ta file est vide, ce dossier joue à ton tour, en boucle'),
+      'aria-label': active ? _('Arrêter la playlist active {name}', { name: f.name }) : _('Jouer {name} comme playlist active', { name: f.name }),
+      text: active ? _('Arrêter') : _('Playlist active'),
+      onclick: () => { if (active || f.items.length) setPlaylist(active ? 0 : f.id); },
+    }));
   dragSource(head, { kind: 'folder', fid: f.id });
   li.append(head);
   for (const [id, r] of reports) if (r.folder_id === f.id) li.append(reportNode(id, r));
@@ -703,26 +792,26 @@ function folderNode(f) {
   const err = ferrors.get(f.id);
   const input = h('input', {
     class: 'input', id: 'furl-' + f.id, type: 'text', inputmode: 'url', autocomplete: 'off', spellcheck: 'false',
-    placeholder: 'Colle un lien pour le ranger ici', 'data-focus': 'furl-' + f.id, 'aria-describedby': 'ferr-' + f.id,
+    placeholder: _('Colle un lien pour le ranger ici'), 'data-focus': 'furl-' + f.id, 'aria-describedby': 'ferr-' + f.id,
     'aria-invalid': err ? 'true' : null, readonly: busy,
   });
   input.value = drafts.get(f.id) || '';
   input.addEventListener('input', () => { drafts.set(f.id, input.value); if (ferrors.delete(f.id)) { input.removeAttribute('aria-invalid'); document.getElementById('ferr-' + f.id).hidden = true; } });
   const form = h('form', { class: 'add folder__add', novalidate: true },
-    h('label', { class: 'sr-only', for: 'furl-' + f.id, text: `Lien à ranger dans ${f.name}` }), input,
-    h('button', { class: 'btn btn--primary', type: 'submit', 'data-focus': 'fadd-' + f.id, disabled: busy, text: busy ? 'Analyse du lien…' : 'Ajouter' }),
+    h('label', { class: 'sr-only', for: 'furl-' + f.id, text: _('Lien à ranger dans {name}', { name: f.name }) }), input,
+    h('button', { class: 'btn btn--primary', type: 'submit', 'data-focus': 'fadd-' + f.id, disabled: busy, text: busy ? _('Analyse du lien…') : _('Ajouter') }),
     h('p', { class: 'field-error', id: 'ferr-' + f.id, role: 'alert', hidden: !err, text: err || '' }));
   form.addEventListener('submit', (ev) => { ev.preventDefault(); addByUrl(f); });
 
   const tools = h('div', { class: 'folder__tools' },
-    h('button', { type: 'button', class: 'btn btn--small btn--quiet', 'data-focus': 'fall-' + f.id, disabled: !f.items.length, text: 'Tout mettre dans la file', onclick: () => toQueue(f.id) }),
-    h('button', { type: 'button', class: 'btn btn--small btn--quiet', 'data-focus': 'fren-' + f.id, text: 'Renommer', onclick: async () => {
-      const name = await nameDialog('Renommer le dossier', 'Renommer', f.name);
+    h('button', { type: 'button', class: 'btn btn--small btn--quiet', 'data-focus': 'fall-' + f.id, disabled: !f.items.length, text: _('Tout mettre dans la file'), onclick: () => toQueue(f.id) }),
+    h('button', { type: 'button', class: 'btn btn--small btn--quiet', 'data-focus': 'fren-' + f.id, text: _('Renommer'), onclick: async () => {
+      const name = await nameDialog(_('Renommer le dossier'), _('Renommer'), f.name);
       if (name && name !== f.name) send({ type: 'folder.rename', request_id: rid(), folder_id: f.id, name });
     } }),
-    h('button', { type: 'button', class: 'btn btn--small btn--quiet btn--danger', 'data-focus': 'fdel-' + f.id, text: 'Supprimer', onclick: async () => {
+    h('button', { type: 'button', class: 'btn btn--small btn--quiet btn--danger', 'data-focus': 'fdel-' + f.id, text: _('Supprimer'), onclick: async () => {
       const n = f.items.length;
-      if (await confirmDialog(`Supprimer « ${f.name} » ?`, n ? `Les ${plural(n, 'morceau rangé', 'morceaux rangés')} seront supprimés.` : 'Ce dossier est vide.', 'Supprimer')) send({ type: 'folder.delete', request_id: rid(), folder_id: f.id });
+      if (await confirmDialog(_('Supprimer « {name} » ?', { name: f.name }), n ? _('Les {count} seront supprimés.', { count: plural(n, 'morceau rangé', 'morceaux rangés') }) : _('Ce dossier est vide.'), _('Supprimer'))) send({ type: 'folder.delete', request_id: rid(), folder_id: f.id });
     } }));
 
   const items = f.items.length
@@ -733,13 +822,13 @@ function folderNode(f) {
         h('div', { class: 'queue__text' }, h('p', { class: 'queue__title' }, titleOf(t)), h('p', { class: 'queue__by' }, srcTag(t.source), t.uploader)),
         h('span', { class: 'queue__dur', text: fmt(t.duration_s) }),
         h('div', { class: 'queue__acts' },
-          h('button', { type: 'button', class: 'btn btn--small btn--quiet', 'data-focus': `fq-${f.id}-${it.entry_id}`, 'aria-label': `Mettre ${t.title} dans la file`, text: 'Vers la file', onclick: () => toQueue(f.id, it.entry_id) }),
-          h('button', { type: 'button', class: 'btn btn--small queue__rm', 'data-focus': `fx-${f.id}-${it.entry_id}`, 'aria-label': `Retirer ${t.title} du dossier`, title: 'Retirer',
+          h('button', { type: 'button', class: 'btn btn--small btn--quiet', 'data-focus': `fq-${f.id}-${it.entry_id}`, 'aria-label': _('Mettre {title} dans la file', { title: t.title }), text: _('Vers la file'), onclick: () => toQueue(f.id, it.entry_id) }),
+          h('button', { type: 'button', class: 'btn btn--small queue__rm', 'data-focus': `fx-${f.id}-${it.entry_id}`, 'aria-label': _('Retirer {title} du dossier', { title: t.title }), title: _('Retirer'),
             onclick: () => send({ type: 'folder.remove', request_id: rid(), folder_id: f.id, entry_id: it.entry_id }) }, XICON())));
       dragSource(row, { kind: 'item', fid: f.id, entry: it.entry_id });
       return row;
     }))
-    : h('p', { class: 'hint', text: 'Dossier vide. Colle un lien ou range un morceau ici.' });
+    : h('p', { class: 'hint', text: _('Dossier vide. Colle un lien ou range un morceau ici.') });
   li.append(h('div', { class: 'folder__body', id: bodyId }, form, tools, items));
   return li;
 }
@@ -750,7 +839,7 @@ function renderFolders() {
   fill($('folders'), folders.map(folderNode));
 }
 $('folder-new').addEventListener('click', async () => {
-  const name = await nameDialog('Nouveau dossier', 'Créer', '');
+  const name = await nameDialog(_('Nouveau dossier'), _('Créer'), '');
   if (name) createFolder(name, (f) => setOpen(f.id, true));
 });
 
@@ -782,7 +871,7 @@ function startImport(url, from) {
   const id = rid();
   if (!send({ type: 'playlist.import', request_id: id, url })) return;
   if (from !== 'spotify') importField(from).value = '';
-  imp = { id, from, url, timer: setTimeout(() => { if (imp?.id === id) importFailed('Pas de réponse du serveur. Vérifie tes dossiers et réessaie.'); }, 30000) };
+  imp = { id, from, url, timer: setTimeout(() => { if (imp?.id === id) importFailed(_('Pas de réponse du serveur. Vérifie tes dossiers et réessaie.')); }, 30000) };
   syncAddBtn(); renderImportForm();
 }
 function endImp() {
@@ -807,14 +896,14 @@ function renderImportForm() {
   $('import-url').readOnly = busy;
   const b = $('import-btn');
   b.setAttribute('aria-disabled', String(busy)); // aria-disabled keeps keyboard focus on the button
-  b.textContent = busy ? 'Import en cours…' : 'Importer une playlist';
+  b.textContent = busy ? _('Import en cours…') : _('Importer une playlist');
   for (const x of document.querySelectorAll('.splaylists .btn')) x.setAttribute('aria-disabled', String(busy));
 }
 $('import-form').addEventListener('submit', (ev) => {
   ev.preventDefault();
   if (imp || jobs.size) return;
   const url = $('import-url').value.trim();
-  if (!isUrl(url)) { showImportError(url ? IMPORT_ERRORS.invalid_url : 'Colle le lien d’une playlist pour continuer.'); $('import-url').focus(); return; }
+  if (!isUrl(url)) { showImportError(url ? IMPORT_ERRORS.invalid_url : _('Colle le lien d’une playlist pour continuer.')); $('import-url').focus(); return; }
   showImportError('');
   startImport(url, 'folders');
 });
@@ -824,12 +913,12 @@ $('import-url').addEventListener('input', () => showImportError(''));
 function hideChoice() { $('add-choice').hidden = true; }
 function showChoice(pl, q) {
   const both = pl.kind === 'both', add = $('add-q');
-  $('add-choice-text').textContent = both ? 'Ce lien contient une vidéo et sa playlist.' : 'Ce lien est une playlist, pas un morceau.';
+  $('add-choice-text').textContent = both ? _('Ce lien contient une vidéo et sa playlist.') : _('Ce lien est une playlist, pas un morceau.');
   const btn = (text, cls, run) => h('button', { type: 'button', class: 'btn btn--small ' + cls, text, onclick: () => { hideChoice(); run(); } });
   const acts = [
-    both ? btn('Ajouter la vidéo', 'btn--ghost', () => addLink(q)) : null,
-    btn('Importer comme dossier', 'btn--primary', () => { showAddError(''); if (imp || jobs.size) showAddError(IMPORT_ERRORS.busy); else startImport(pl.url, 'add'); }),
-    btn('Annuler', 'btn--quiet', () => add.focus()),
+    both ? btn(_('Ajouter la vidéo'), 'btn--ghost', () => addLink(q)) : null,
+    btn(_('Importer comme dossier'), 'btn--primary', () => { showAddError(''); if (imp || jobs.size) showAddError(IMPORT_ERRORS.busy); else startImport(pl.url, 'add'); }),
+    btn(_('Annuler'), 'btn--quiet', () => add.focus()),
   ].filter(Boolean);
   $('add-choice-acts').replaceChildren(...acts);
   $('add-choice').hidden = false;
@@ -846,10 +935,10 @@ function onImportDone(m) {
   if (finished.has(m.job_id)) return;
   finished.add(m.job_id); jobs.delete(m.job_id); cancelling.delete(m.job_id);
   endImp();
-  const found = `${m.matched}/${m.total} trouvés`;
-  if (m.cancelled) toast(`Import annulé : ${found}.`, 'warn');
-  else if (m.truncated) toast(`Import terminé, tronqué à ${MAX_FOLDER_ITEMS} : ${found}.`, 'warn');
-  else toast(`Import terminé : ${found}.`);
+  const found = _('{matched}/{total} trouvés', { matched: m.matched, total: m.total });
+  if (m.cancelled) toast(_('Import annulé : {found}.', { found }), 'warn');
+  else if (m.truncated) toast(_('Import terminé, tronqué à {n} : {found}.', { n: MAX_FOLDER_ITEMS, found }), 'warn');
+  else toast(_('Import terminé : {found}.', { found }));
   const unmatched = (Array.isArray(m.unmatched) ? m.unmatched : []).filter((u) => u && u.title);
   if (unmatched.length) reports.set(m.job_id, { folder_id: m.folder_id, name: m.name, unmatched, open: false });
   renderImports();
@@ -857,7 +946,7 @@ function onImportDone(m) {
 }
 
 function jobNode(j) {
-  const name = j.name || 'Playlist', un = typeof j.unmatched === 'number' ? j.unmatched : (j.unmatched?.length ?? 0);
+  const name = j.name || _('Playlist'), un = typeof j.unmatched === 'number' ? j.unmatched : (j.unmatched?.length ?? 0);
   const fill = h('div', { class: 'import-job__fill' });
   fill.style.width = (j.total > 0 ? Math.min(100, (j.done / j.total) * 100) : 0).toFixed(1) + '%';
   const stop = cancelling.has(j.job_id);
@@ -865,12 +954,12 @@ function jobNode(j) {
     h('div', { class: 'import-job__top' },
       h('span', { class: 'import-job__name' }, srcTag(j.source), name),
       h('span', { class: 'import-job__count', text: `${j.done}/${j.total}` })),
-    h('div', { class: 'import-job__bar', role: 'progressbar', 'aria-label': `Import de ${name}`, 'aria-valuemin': 0, 'aria-valuemax': j.total, 'aria-valuenow': j.done, 'aria-valuetext': `${j.done} sur ${j.total}` }, fill),
+    h('div', { class: 'import-job__bar', role: 'progressbar', 'aria-label': _('Import de {name}', { name }), 'aria-valuemin': 0, 'aria-valuemax': j.total, 'aria-valuenow': j.done, 'aria-valuetext': _('{done} sur {total}', { done: j.done, total: j.total }) }, fill),
     h('div', { class: 'import-job__bottom' },
-      h('span', { class: 'import-job__stats', text: `${j.matched} trouvés · ${un} non trouvés` }),
+      h('span', { class: 'import-job__stats', text: _('{matched} trouvés · {unmatched} non trouvés', { matched: j.matched, unmatched: un }) }),
       h('button', {
         type: 'button', class: 'btn btn--small btn--quiet', 'data-focus': 'imp-cancel-' + j.job_id, 'aria-disabled': stop ? 'true' : null,
-        'aria-label': `Annuler l'import de ${name}`, text: stop ? 'Annulation…' : 'Annuler',
+        'aria-label': _("Annuler l'import de {name}", { name }), text: stop ? _('Annulation…') : _('Annuler'),
         onclick: () => { if (!stop && send({ type: 'playlist.import_cancel', job_id: j.job_id })) { cancelling.add(j.job_id); renderImports(); } },
       })));
 }
@@ -882,13 +971,13 @@ function renderImports() {
 }
 function reportNode(id, r) {
   const det = h('details', { class: 'unmatched__list', open: r.open },
-    h('summary', { 'data-focus': 'unm-' + id, text: `Non trouvés (${r.unmatched.length})` }),
-    h('ul', { tabindex: 0, 'aria-label': `Morceaux non trouvés pour ${r.name}` },
+    h('summary', { 'data-focus': 'unm-' + id, text: _('Non trouvés ({n})', { n: r.unmatched.length }) }),
+    h('ul', { tabindex: 0, 'aria-label': _('Morceaux non trouvés pour {name}', { name: r.name }) },
       ...r.unmatched.map((u) => h('li', { text: u.artist ? `${u.artist} – ${u.title}` : u.title }))));
   det.addEventListener('toggle', () => { r.open = det.open; });
   return h('div', { class: 'unmatched' }, det,
     h('button', {
-      type: 'button', class: 'btn btn--small btn--quiet', 'data-focus': 'unm-x-' + id, text: 'Fermer', 'aria-label': `Fermer la liste des morceaux non trouvés de ${r.name}`,
+      type: 'button', class: 'btn btn--small btn--quiet', 'data-focus': 'unm-x-' + id, text: _('Fermer'), 'aria-label': _('Fermer la liste des morceaux non trouvés de {name}', { name: r.name }),
       onclick: () => { reports.delete(id); renderFolders(); document.querySelector(`[data-focus="ft-${CSS.escape(String(r.folder_id))}"]`)?.focus(); },
     }));
 }
@@ -910,7 +999,7 @@ function loadPlaylists() {
   if (!send({ type: 'spotify.playlists', request_id: id })) return;
   clearTimeout(sp.timer);
   Object.assign(sp, { open: true, req: id, items: null, msg: '' });
-  sp.timer = setTimeout(() => { if (sp.req === id) spotifyFailed('timeout', 'Pas de réponse du serveur. Réessaie.'); }, 25000);
+  sp.timer = setTimeout(() => { if (sp.req === id) spotifyFailed('timeout', _('Pas de réponse du serveur. Réessaie.')); }, 25000);
   renderSpotify();
 }
 function onSpotifyPlaylists(m) {
@@ -936,10 +1025,10 @@ function renderSpotify() {
   const c = sp.connected;
   $('spotify-login').hidden = $('spotify-hint').hidden = c;
   $('spotify-who').hidden = $('spotify-list').hidden = $('spotify-out').hidden = !c;
-  $('spotify-who').replaceChildren(...(sp.name ? ['Spotify : ', h('strong', { text: sp.name })] : ['Spotify connecté']));
+  $('spotify-who').replaceChildren(...(sp.name ? [_('Spotify : '), h('strong', { text: sp.name })] : [_('Spotify connecté')]));
   $('spotify-list').setAttribute('aria-expanded', String(c && sp.open));
   const show = c && sp.open, list = sp.items;
-  const msg = !show ? '' : sp.msg || (sp.req ? 'Chargement de tes playlists…' : list && !list.length ? 'Aucune playlist sur ce compte.' : '');
+  const msg = !show ? '' : sp.msg || (sp.req ? _('Chargement de tes playlists…') : list && !list.length ? _('Aucune playlist sur ce compte.') : '');
   $('spotify-msg').textContent = msg;
   $('spotify-msg').hidden = !msg;
   $('spotify-msg').classList.toggle('is-error', !!sp.msg);
@@ -948,11 +1037,11 @@ function renderSpotify() {
   fill($('spotify-playlists'), show && list ? list.map((p) => h('li', {},
     h('div', { class: 'queue__text' },
       h('p', { class: 'queue__title', text: p.name }),
-      h('p', { class: 'queue__by' }, p.public === false ? h('span', { class: 'tag tag--quiet', text: 'privée' }) : null,
+      h('p', { class: 'queue__by' }, p.public === false ? h('span', { class: 'tag tag--quiet', text: _('privée') }) : null,
         [p.owner, plural(Number(p.tracks) || 0, 'morceau', 'morceaux')].filter(Boolean).join(' · '))),
     h('button', {
       type: 'button', class: 'btn btn--small btn--quiet', 'data-focus': 'sp-' + p.id, 'aria-disabled': String(busy),
-      'aria-label': `Importer la playlist ${p.name}`, text: 'Importer', onclick: () => importSpotify(p),
+      'aria-label': _('Importer la playlist {name}', { name: p.name }), text: _('Importer'), onclick: () => importSpotify(p),
     }))) : []);
 }
 $('spotify-list').addEventListener('click', () => {
@@ -961,12 +1050,12 @@ $('spotify-list').addEventListener('click', () => {
   renderSpotify();
 });
 $('spotify-out').addEventListener('click', async () => {
-  if (await confirmDialog('Déconnecter Spotify ?', 'Tu ne pourras plus importer tes playlists privées tant que tu ne te reconnectes pas.', 'Déconnecter')) send({ type: 'spotify.disconnect' });
+  if (await confirmDialog(_('Déconnecter Spotify ?'), _('Tu ne pourras plus importer tes playlists privées tant que tu ne te reconnectes pas.'), _('Déconnecter'))) send({ type: 'spotify.disconnect' });
 });
 { // The server redirects back to /?spotify=connected|error after the OAuth round trip.
   const url = new URL(location.href), r = url.searchParams.get('spotify');
   if (r) {
-    if (r === 'connected') toast('Spotify connecté.'); else if (r === 'error') toast('Connexion Spotify échouée.', 'error');
+    if (r === 'connected') toast(_('Spotify connecté.')); else if (r === 'error') toast(_('Connexion Spotify échouée.'), 'error');
     url.searchParams.delete('spotify');
     history.replaceState(null, '', url.pathname + url.search + url.hash);
   }
@@ -995,7 +1084,7 @@ function tick() {
     lastAria = sec;
     const bar = $('progress');
     bar.setAttribute('aria-valuenow', String(Math.round((pos / dur) * 100)));
-    bar.setAttribute('aria-valuetext', `${fmt(pos)} sur ${fmt(dur)}`);
+    bar.setAttribute('aria-valuetext', _('{done} sur {total}', { done: fmt(pos), total: fmt(dur) }));
   }
   mirrorDrift(pos);
 }
@@ -1016,20 +1105,20 @@ $('btn-mirror').addEventListener('click', () => setMirror(!mirrorOn));
 function mirrorUpdate() {
   const b = $('btn-mirror');
   b.setAttribute('aria-pressed', String(mirrorOn));
-  b.textContent = `Miroir muet : ${mirrorOn ? 'activé' : 'désactivé'}`;
+  b.textContent = mirrorOn ? _('Miroir muet : activé') : _('Miroir muet : désactivé');
   const frame = $('mirror-frame');
   const n = state?.now;
   $('mirror').hidden = !(mirrorOn && n);
   if (!mirrorOn || !n) { if (mirrorPlay) { frame.replaceChildren(); mirrorPlay = mirrorWin = null; } return; }
   if (n.track.source !== 'yt') {
-    if (mirrorPlay !== 'note') { frame.replaceChildren(h('p', { class: 'mirror__note', text: 'Le miroir ne gère que YouTube.' })); mirrorPlay = 'note'; }
+    if (mirrorPlay !== 'note') { frame.replaceChildren(h('p', { class: 'mirror__note', text: _('Le miroir ne gère que YouTube.') })); mirrorPlay = 'note'; }
     return;
   }
   if (mirrorPlay === n.play_id) return;
   mirrorPlay = n.play_id; mirrorTime = null;
   const id = encodeURIComponent(n.track.source_id);
   const src = `${YT_ORIGIN}/embed/${id}?autoplay=1&mute=1&controls=0&disablekb=1&playsinline=1&rel=0&enablejsapi=1&start=${Math.floor(expectedPos())}&origin=${encodeURIComponent(location.origin)}`;
-  const f = h('iframe', { src, title: 'Miroir muet du morceau en cours', allow: 'autoplay; encrypted-media', referrerpolicy: 'strict-origin-when-cross-origin' });
+  const f = h('iframe', { src, title: _('Miroir muet du morceau en cours'), allow: 'autoplay; encrypted-media', referrerpolicy: 'strict-origin-when-cross-origin' });
   f.addEventListener('load', () => { // subscribe to currentTime updates
     mirrorWin = f.contentWindow;
     mirrorWin.postMessage(JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), YT_ORIGIN);

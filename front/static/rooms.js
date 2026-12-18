@@ -2,11 +2,12 @@
 // Expects, in the page that shows the "gone" block: #gone (a <main>), #gone-box, #gone-title, #gone-text, #gone-note, #gone-links, #gone-more.
 import { h, fill } from './ui.js';
 import { post } from './local_auth.js';
+import { _ } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
 export const ROOM_KEY = 'teubby.room';        // localStorage: the room `/` opens
 export const PENDING_KEY = 'teubby.pendingRoomCode'; // sessionStorage: an invite code waiting for a login
-export const ROLES = { member: 'membre', manager: 'gestionnaire', admin: 'admin' };
+export const ROLES = { member: _('membre'), manager: _('gestionnaire'), admin: _('admin') };
 
 export const slugFromPath = () => /^\/r\/([^/]+)/.exec(location.pathname)?.[1] ?? null;
 export const roomUrl = (slug) => `/r/${encodeURIComponent(slug)}`;
@@ -38,7 +39,7 @@ export function showGone(title, text, rooms, { plain = false, note = '' } = {}) 
   for (const e of document.querySelectorAll('body > main:not(#gone), body > footer, .skip-link, .topbar__user, #roomsel')) e.hidden = true;
   $('gone-box').classList.toggle('denied--plain', plain);
   $('gone-title').textContent = title;
-  text ||= rooms.length ? 'Tes salles :' : '';
+  text ||= rooms.length ? _('Tes salles :') : '';
   $('gone-text').textContent = text; $('gone-text').hidden = !text;
   $('gone-links').hidden = rooms.length === 0;
   fill($('gone-links'), rooms.map(roomItem));
@@ -51,7 +52,7 @@ export function showGone(title, text, rooms, { plain = false, note = '' } = {}) 
 export function renderRoomSelect(rooms, slug) {
   const cur = rooms.find((r) => r.slug === slug), others = rooms.filter((r) => r.slug !== slug);
   if (cur) $('room-name').textContent = cur.name || cur.slug;
-  fill($('room-list'), others.length ? others.map(roomItem) : [h('li', { class: 'roomsel__none', text: 'Aucune autre salle.' })]);
+  fill($('room-list'), others.length ? others.map(roomItem) : [h('li', { class: 'roomsel__none', text: _('Aucune autre salle.') })]);
 }
 export function initRoomSelect(slug) {
   const d = $('roomsel');
@@ -80,7 +81,7 @@ export function roomGuard(slug, stop) {
       busy = true;
       const list = await fetchRooms();
       busy = false;
-      if (list && !list.some((r) => r.slug === slug)) gone('Salle introuvable', `La salle « ${slug} » n’existe pas, ou tu n’en es pas membre.`, list);
+      if (list && !list.some((r) => r.slug === slug)) gone(_('Salle introuvable'), _('La salle « {slug} » n’existe pas, ou tu n’en es pas membre.', { slug }), list);
     },
   };
 }

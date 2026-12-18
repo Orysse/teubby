@@ -2,6 +2,7 @@
 // The bar takes owner and next name from `state` (anonymous view), title/position from the iframe APIs.
 import { connect } from './ws.js';
 import { srcTag } from './src.js';
+import { _ } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
 const YT_ERRORS = [2, 5, 100, 101, 150, 153];
@@ -54,7 +55,7 @@ const ws = connect({
   onOpen: hello,
   onFatal: (code) => {
     halt();
-    $('idle-msg').textContent = code === 4001 ? 'Lecteur remplacé : un autre lecteur est connecté.' : 'Session du lecteur expirée.';
+    $('idle-msg').textContent = code === 4001 ? _('Lecteur remplacé : un autre lecteur est connecté.') : _('Session du lecteur expirée.');
     $('idle-link').hidden = code !== 4003;
   },
   onMessage: (m) => {
@@ -77,7 +78,7 @@ function hello() {
 function play(m) {
   halt(true);
   const c = cur = { play_id: m.play_id, source: m.source, source_id: m.source_id, gain_db: m.gain_db, start_s: m.start_s || 0, status: 'loading', pos: m.start_s || 0, dur: 0, title: '', author: '' };
-  $('idle-msg').textContent = 'Chargement…';
+  $('idle-msg').textContent = _('Chargement…');
   const run = { yt: ytPlay, sc: scPlay, nd: ndPlay }[m.source];
   if (!run) return fail(c, 'unsupported_source');
   run(c).catch(() => { /* API script blocked or offline: the server's start timeout recovers */ });
@@ -96,7 +97,7 @@ function halt(keepCur) {
   $('bar').hidden = true;
   $('idle').hidden = false;
   $('idle-start').hidden = true;
-  if (!keepCur) { $('idle-msg').textContent = "En attente d'un morceau"; $('idle-link').hidden = true; }
+  if (!keepCur) { $('idle-msg').textContent = _("En attente d'un morceau"); $('idle-link').hidden = true; }
 }
 
 function started(c) {
@@ -113,7 +114,7 @@ function ended(c) {
   c.status = 'ended';
   send({ type: 'ended', play_id: c.play_id });
   halt(true); // idle screen until the next play; cur stays for hello(ended)
-  $('idle-msg').textContent = "En attente d'un morceau";
+  $('idle-msg').textContent = _("En attente d'un morceau");
   checkVersion();
 }
 function fail(c, code) {
@@ -121,7 +122,7 @@ function fail(c, code) {
   send({ type: 'failed', play_id: c.play_id, code });
   c.status = 'ended';
   halt(true);
-  $('idle-msg').textContent = "En attente d'un morceau";
+  $('idle-msg').textContent = _("En attente d'un morceau");
   checkVersion();
 }
 function position(c) {
@@ -233,11 +234,11 @@ function drawBar() {
   const t = $('bar-title');
   t.replaceChildren(
     ...(n ? [Object.assign(document.createElement('strong'), { textContent: n.owner.name + ' · ' })] : []),
-    srcTag(c.source), c.title || 'Lecture en cours',
+    srcTag(c.source), c.title || _('Lecture en cours'),
     ...(c.author ? [Object.assign(document.createElement('span'), { textContent: c.author })] : []));
   const next = room?.rotation?.[0]?.name;
   $('bar-next').hidden = !next;
-  $('bar-next').replaceChildren(...(next ? ['Ensuite : ', Object.assign(document.createElement('strong'), { textContent: next })] : []));
+  $('bar-next').replaceChildren(...(next ? [_('Ensuite : '), Object.assign(document.createElement('strong'), { textContent: next })] : []));
   const p = position(c);
   $('bar-fill').style.width = (c.dur > 0 ? Math.min(100, (p / c.dur) * 100) : 0).toFixed(2) + '%';
 }

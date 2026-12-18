@@ -1,14 +1,15 @@
 // /r/<slug>/manage: pause, queues, room invitations and members, over the room's /ws/client?room=<slug>.
 import { connect } from './ws.js';
-import { h, fill, plural, toast, confirmDialog, loadSession, features, FEATURE_DISABLED } from './ui.js';
+import { h, fill, plural, toast, toastNotice, confirmDialog, loadSession, features, FEATURE_DISABLED } from './ui.js';
+import { _ } from './i18n.js';
 import { initInvites, when } from './invites.js';
 import { slugFromPath, roomUrl, roomGuard, ROLES } from './rooms.js';
 
 const $ = (id) => document.getElementById(id);
 const ERRORS = {
   feature_disabled: FEATURE_DISABLED,
-  forbidden: 'Réservé aux gestionnaires de la salle.', not_found: 'Introuvable : la liste a changé.', room_not_found: 'Cette salle n’existe plus.',
-  busy: 'Le serveur est occupé. Réessaie dans un instant.', bad_request: 'Requête invalide.', internal_error: 'Erreur interne. Réessaie.',
+  forbidden: _('Réservé aux gestionnaires de la salle.'), not_found: _('Introuvable : la liste a changé.'), room_not_found: _('Cette salle n’existe plus.'),
+  busy: _('Le serveur est occupé. Réessaie dans un instant.'), bad_request: _('Requête invalide.'), internal_error: _('Erreur interne. Réessaie.'),
 };
 
 const slug = slugFromPath();
@@ -25,24 +26,24 @@ const ws = connect({
   fatal: [4001, 4003, 4004],
   onStatus: (s) => { conn = s; if (s.state === 'retry' && !state) guard.check(); renderStrips(); },
   onFatal: (code) => {
-    if (code === 4004) guard.gone('Tu as été retiré de cette salle.', '');
+    if (code === 4004) guard.gone(_('Tu as été retiré de cette salle.'), '');
     else { fatalCode = code; renderStrips(); }
   },
   onMessage: (m) => {
     if (m.type === 'state') onState(m);
     else if (m.type === 'rooms') guard.setRooms(Array.isArray(m.rooms) ? m.rooms : []);
-    else if (m.type === 'notice') toast(m.message, m.level);
+    else if (m.type === 'notice') toastNotice(m);
     else if (allowed && invites.handle(m)) { /* room invitations */ }
     else if (m.type === 'members' && m.request_id === memberReq) renderMembers(m.members || []);
     else if (m.type === 'error') {
       if (m.code === 'incompatible_version') { fatalCode = 'version'; renderStrips(); return; }
-      toast(ERRORS[m.code] || m.message || 'Erreur.', 'error');
+      toast(ERRORS[m.code] || m.message || _('Erreur.'), 'error');
     }
   },
 });
 
 function send(msg) {
-  if (!ws.send(msg)) { toast('Connexion perdue, action non envoyée.', 'warn'); return false; }
+  if (!ws.send(msg)) { toast(_('Connexion perdue, action non envoyée.'), 'warn'); return false; }
   return true;
 }
 
@@ -68,14 +69,14 @@ $('members-refresh').addEventListener('click', listMembers);
 
 function render() {
   const { room, now, rotation } = state;
-  $('manage-title').textContent = `Gérer la salle : ${room.name || slug}`;
-  document.title = `Teubby - gérer ${room.name || slug}`;
-  $('room-paused').textContent = room.paused ? 'En pause' : 'En cours';
-  $('btn-pause').textContent = room.paused ? 'Reprendre la lecture' : 'Mettre en pause';
-  $('room-player').textContent = !room.player_online ? 'Hors ligne' : room.player_stalled ? 'En ligne, ne répond plus' : 'En ligne';
+  $('manage-title').textContent = _('Gérer la salle : {name}', { name: room.name || slug });
+  document.title = _('Teubby - gérer {name}', { name: room.name || slug });
+  $('room-paused').textContent = room.paused ? _('En pause') : _('En cours');
+  $('btn-pause').textContent = room.paused ? _('Reprendre la lecture') : _('Mettre en pause');
+  $('room-player').textContent = !room.player_online ? _('Hors ligne') : room.player_stalled ? _('En ligne, ne répond plus') : _('En ligne');
   $('room-now').replaceChildren(...(now
-    ? [h('strong', { text: now.track.title }), ` · ${now.track.uploader} · ajouté par ${now.owner.name}`]
-    : ['Rien en lecture']));
+    ? [h('strong', { text: now.track.title }), _(' · {uploader} · ajouté par {owner}', { uploader: now.track.uploader, owner: now.owner.name })]
+    : [_('Rien en lecture')]));
   $('btn-skip').disabled = !now;
 
   $('files-meta').textContent = rotation.length ? plural(rotation.length, 'personne', 'personnes') : '';
@@ -83,12 +84,12 @@ function render() {
   fill($('files'), rotation.map((r, i) => h('li', {},
     h('span', { class: 'adminrot__rank', text: String(i + 1) }),
     h('span', { class: 'adminrot__name', text: r.name }),
-    h('span', { class: 'adminrot__len', text: plural(r.queue_len, 'morceau', 'morceaux') }),
+    h('span', { class: 'adminrot__len', text: plural(r.queue_len, 'morceau', 'morceaux') + (r.playlist ? _(' + playlist') : '') }),
     h('button', {
-      type: 'button', class: 'btn btn--small btn--quiet btn--danger', text: 'Vider la file', 'data-focus': 'clear-' + r.sub,
-      'aria-label': `Vider la file de ${r.name}`, disabled: r.queue_len === 0,
+      type: 'button', class: 'btn btn--small btn--quiet btn--danger', text: _('Vider la file'), 'data-focus': 'clear-' + r.sub,
+      'aria-label': _('Vider la file de {name}', { name: r.name }), disabled: r.queue_len === 0 && !r.playlist,
       onclick: async () => {
-        if (await confirmDialog(`Vider la file de ${r.name} ?`, `Ses ${plural(r.queue_len, 'morceau', 'morceaux')} seront supprimés.`, 'Vider la file')) send({ type: 'admin.clear_queue', user_sub: r.sub });
+        if (await confirmDialog(_('Vider la file de {name} ?', { name: r.name }), _('Ses {count} seront supprimés et sa playlist active arrêtée.', { count: plural(r.queue_len, 'morceau', 'morceaux') }), _('Vider la file'))) send({ type: 'admin.clear_queue', user_sub: r.sub });
       },
     }))));
   if (members) renderMembers(members); // my role may have changed
@@ -104,20 +105,20 @@ function renderMembers(list) {
   fill($('members'), list.map((m) => h('li', { class: 'inv__row' },
     h('div', { class: 'inv__main' },
       h('p', { class: 'inv__title' }, m.name, m.role !== 'member' ? h('span', { class: 'inv__status', text: ROLES[m.role] || m.role }) : null),
-      h('p', { class: 'inv__meta', text: `Membre depuis le ${when(m.joined_at)}` })),
+      h('p', { class: 'inv__meta', text: _('Membre depuis le {date}', { date: when(m.joined_at) }) })),
     canRemove(m) ? h('button', {
-      type: 'button', class: 'btn btn--small btn--quiet btn--danger', text: 'Retirer', 'data-focus': 'rm-' + m.sub, 'aria-label': `Retirer ${m.name} de la salle`,
+      type: 'button', class: 'btn btn--small btn--quiet btn--danger', text: _('Retirer'), 'data-focus': 'rm-' + m.sub, 'aria-label': _('Retirer {name} de la salle', { name: m.name }),
       onclick: async () => {
-        if (!await confirmDialog(`Retirer ${m.name} ?`, 'Sa file de cette salle est vidée. Il lui faudra un nouveau lien d’invitation pour revenir.', 'Retirer')) return;
-        send({ type: 'member.remove', sub: m.sub }); toast(`${m.name} retiré de la salle.`); listMembers();
+        if (!await confirmDialog(_('Retirer {name} ?', { name: m.name }), _('Sa file de cette salle est vidée. Il lui faudra un nouveau lien d’invitation pour revenir.'), _('Retirer'))) return;
+        send({ type: 'member.remove', sub: m.sub }); toast(_('{name} retiré de la salle.', { name: m.name })); listMembers();
       },
     }) : null)));
 }
 
 function renderStrips() {
   const msgs = [];
-  if (fatalCode === 4003) msgs.push(['Ta session a expiré. ', h('a', { href: '/login', text: 'Se reconnecter' })]);
-  else if (fatalCode === 4001 || fatalCode === 'version') msgs.push(['Connexion fermée. ', h('a', { href: location.pathname, text: 'Recharger la page' })]);
-  else if (conn.state === 'retry') msgs.push([state ? 'Connexion perdue, nouvelle tentative en cours. Les infos affichées peuvent être périmées.' : 'Connexion au serveur impossible, nouvelle tentative en cours.']);
+  if (fatalCode === 4003) msgs.push([_('Ta session a expiré. '), h('a', { href: '/login', text: _('Se reconnecter') })]);
+  else if (fatalCode === 4001 || fatalCode === 'version') msgs.push([_('Connexion fermée. '), h('a', { href: location.pathname, text: _('Recharger la page') })]);
+  else if (conn.state === 'retry') msgs.push([state ? _('Connexion perdue, nouvelle tentative en cours. Les infos affichées peuvent être périmées.') : _('Connexion au serveur impossible, nouvelle tentative en cours.')]);
   fill($('strips'), msgs.map(([text, extra]) => h('p', { class: 'strip strip--warn' }, text, extra)));
 }
