@@ -166,6 +166,16 @@ func readType(t *testing.T, c *websocket.Conn, typ string) map[string]any {
 	}
 }
 
+// readQueue reads states until one carries my_queue (it is left out when unchanged).
+func readQueue(t *testing.T, c *websocket.Conn) []any {
+	t.Helper()
+	for {
+		if q, ok := readType(t, c, "state")["my_queue"].([]any); ok {
+			return q
+		}
+	}
+}
+
 // closeStatus reads until the connection closes and returns the close code.
 func closeStatus(c *websocket.Conn, timeout time.Duration) websocket.StatusCode {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -239,7 +249,8 @@ func TestQueueAddAndLongTrackNotice(t *testing.T) {
 		case "notice":
 			gotNotice = true
 		case "state":
-			gotQueue = gotQueue || len(m["my_queue"].([]any)) == 1
+			q, _ := m["my_queue"].([]any) // absent when unchanged
+			gotQueue = gotQueue || len(q) == 1
 		}
 	}
 	send(t, c, `{"v":1,"type":"queue.add","request_id":"r2","url":"https://evil.example/x"}`)
@@ -368,7 +379,7 @@ func TestRotationNext(t *testing.T) {
 	c := e.mustDial(t, "/ws/client?room=default", e.userCookie(t, "alice"))
 	readType(t, c, "state")
 	send(t, c, `{"v":1,"type":"queue.add","request_id":"1","url":"https://youtu.be/dQw4w9WgXcQ"}`)
-	for len(readType(t, c, "state")["my_queue"].([]any)) != 1 { // one add at a time per user
+	for len(readQueue(t, c)) != 1 { // one add at a time per user
 	}
 	send(t, c, `{"v":1,"type":"queue.add","request_id":"2","url":"https://youtu.be/aaaaaaaaaaa"}`)
 	for {
@@ -458,7 +469,7 @@ func TestFolders(t *testing.T) {
 	entry := func(i int) string { return itoa(int64(items[i].(map[string]any)["entry_id"].(float64))) }
 	send(t, c, `{"v":1,"type":"folder.to_queue","request_id":"q","folder_id":`+itoa(fid)+`,"entry_id":`+entry(2)+`}`)
 	readQueue := func(n int) {
-		for len(readType(t, c, "state")["my_queue"].([]any)) != n {
+		for len(readQueue(t, c)) != n {
 		}
 	}
 	readQueue(1)
@@ -517,7 +528,7 @@ func TestSearchAndAddByKey(t *testing.T) {
 	}
 	queueLen := func(n int) {
 		t.Helper()
-		for len(readType(t, c, "state")["my_queue"].([]any)) != n {
+		for len(readQueue(t, c)) != n {
 		}
 	}
 
@@ -595,5 +606,66 @@ func TestSpotifyDisabled(t *testing.T) {
 		if m := readType(t, c, "error"); m["code"] != "source_disabled" || m["request_id"] != "s" {
 			t.Fatalf("%s: %v", typ, m)
 		}
+	}
+}
+
+// A state carries my_queue only when this socket's queue changed; queue.shuffle
+// and queue.clear reach the room.
+func TestQueueSentOnChange(t *testing.T) {
+	e := newEnv(t)
+	c := e.mustDial(t, "/ws/client?room=default", e.userCookie(t, "alice"))
+	if q := readQueue(t, c); len(q) != 0 {
+		t.Fatalf("first state queue %v", q)
+	}
+	for i, id := range []string{"aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"} {
+		send(t, c, `{"v":1,"type":"queue.add","request_id":"a`+itoa(int64(i))+`","url":"https://youtu.be/`+id+`"}`)
+		for len(readQueue(t, c)) != i+1 {
+		}
+	}
+	send(t, c, `{"v":1,"type":"queue.shuffle","request_id":"s"}`)
+	if q := readQueue(t, c); len(q) != 3 {
+		t.Fatalf("after shuffle %v", q)
+	}
+	// Another user connecting changes the room, not my queue: the state leaves it out.
+	e.mustDial(t, "/ws/client?room=default", e.userCookie(t, "bob"))
+	if _, ok := readType(t, c, "state")["my_queue"]; ok {
+		t.Fatal("unchanged queue sent again")
+	}
+	send(t, c, `{"v":1,"type":"queue.clear","request_id":"c"}`)
+	if q := readQueue(t, c); len(q) != 0 {
+		t.Fatalf("after clear %v", q)
+	}
+}
+
+// playlist.activate takes only my own, non-empty folders; deleting the folder stops it.
+func TestPlaylistActivate(t *testing.T) {
+	e := newEnv(t)
+	c := e.mustDial(t, "/ws/client?room=default", e.userCookie(t, "alice"))
+	send(t, c, `{"v":1,"type":"playlist.activate","request_id":"p0","folder_id":999}`)
+	if m := readType(t, c, "error"); m["code"] != "not_found" {
+		t.Fatalf("other folder: %v", m)
+	}
+	send(t, c, `{"v":1,"type":"folder.create","request_id":"f","name":"mix"}`)
+	fid := int64(readFolders(t, c, func(fs []any) bool { return len(fs) == 1 })[0].(map[string]any)["id"].(float64))
+	send(t, c, `{"v":1,"type":"playlist.activate","request_id":"p1","folder_id":`+itoa(fid)+`}`)
+	if m := readType(t, c, "error"); m["code"] != "playlist_empty" {
+		t.Fatalf("empty folder: %v", m)
+	}
+	send(t, c, `{"v":1,"type":"folder.add","request_id":"f2","folder_id":`+itoa(fid)+`,"url":"https://youtu.be/ddddddddddd"}`)
+	readFolders(t, c, func(fs []any) bool { return len(fs[0].(map[string]any)["items"].([]any)) == 1 })
+	send(t, c, `{"v":1,"type":"playlist.activate","request_id":"p2","folder_id":`+itoa(fid)+`}`)
+	for {
+		st := readType(t, c, "state")
+		me, rot := st["me"].(map[string]any), st["rotation"].([]any)
+		if me["active_playlist"] == float64(fid) && len(rot) == 1 {
+			if r := rot[0].(map[string]any); r["playlist"] != true || r["next"] == nil {
+				t.Fatalf("rotation entry %v", r)
+			}
+			break
+		}
+	}
+	// Deleting the folder stops the playlist in the room.
+	send(t, c, `{"v":1,"type":"folder.delete","request_id":"f3","folder_id":`+itoa(fid)+`}`)
+	for readType(t, c, "state")["me"].(map[string]any)["active_playlist"] != float64(0) {
 	}
 }

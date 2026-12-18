@@ -16,9 +16,10 @@ func newVotes(playID string) Votes { return Votes{PlayID: playID, voters: map[st
 // Threshold is a strict majority of the n eligible voters.
 func Threshold(n int) int { return n/2 + 1 }
 
-// eligible: a rotation member with a non-empty queue, other than the owner of the current track.
+// eligible: a rotation member with a non-empty queue or an active playlist,
+// other than the owner of the current track.
 func (r *Room) eligible(sub string) bool {
-	return r.p.cur != nil && sub != r.p.cur.Owner && len(r.queues[sub]) > 0 && contains(r.rotation, sub)
+	return r.p.cur != nil && sub != r.p.cur.Owner && r.turnLen(sub) != 0 && contains(r.rotation, sub)
 }
 
 func (r *Room) eligibleCount() int {

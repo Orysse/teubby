@@ -127,14 +127,8 @@ func (h *Hub) deleteAccount(ctx context.Context, sub string) error {
 			slog.Warn("ws: spotify disconnect of deleted account", "sub", sub, "err", err)
 		}
 	}
-	h.mu.Lock()
-	rts := make([]*roomRT, 0, len(h.rooms))
-	for _, rt := range h.rooms {
-		rts = append(rts, rt)
-	}
-	h.mu.Unlock()
-	for _, rt := range rts {
-		rt.room.Post(room.Leave{Sub: sub}) // Post: never dropped by a busy room
+	for _, rm := range h.allRooms() {
+		rm.Post(room.Leave{Sub: sub}) // Post: never dropped by a busy room
 	}
 	for _, cn := range h.conns() {
 		if cn.kind == auth.KindUser && cn.user.Sub == sub {
