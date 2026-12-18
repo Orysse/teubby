@@ -23,6 +23,19 @@ The **server** (Go, one binary, SQLite or PostgreSQL) is the only source of trut
 - `yt-dlp` is only used to search, to list YouTube playlists on import, and to read metadata when a track is added. If it breaks, adding stops but playback continues.
 - Navidrome (optional) is reached through its Subsonic API with a service account; the server proxies its audio (`/api/nd/stream/`, player only) and covers (`/api/nd/cover/`).
 
+## Local development
+
+`teubby-dev` runs the whole thing on your machine, with no OIDC provider, nginx or yt-dlp:
+
+```sh
+go run -tags dev ./cmd/teubby-dev    # from the repository root, then open http://localhost:8090/auth/login
+```
+
+- **Logins**: the login page offers three fake users: Alice (global admin), Bob (manager of the default room) and Carol (member). Open a private window to be two of them at once. Alice has a 30-track folder, "Dev mix", to queue or use as an active playlist.
+- **Player**: by default an in-process fake player "plays" each track for `-track-time` (15 s). With `-player page` it prints a token for `/player/login` instead; real playback also needs `-ytdlp "$(command -v yt-dlp)"`, since the default resolver makes up tracks without touching the network.
+- **Data**: a new SQLite database in a temporary directory, deleted on exit; `-db <file>` keeps one between runs. It reads no `TEUBBY_*` variable, so it never reaches a real database.
+- **Never in production**: every file has `//go:build dev`, so `go build ./...`, the Nix package and the images leave it out (`go list ./...` doesn't list it), and it refuses to listen on anything but loopback. `cmd/teubby`'s tests vet it with `-tags dev` so it keeps compiling.
+
 ## Images
 
 Both are docker archives in `result`; load them with `docker load < result`.
