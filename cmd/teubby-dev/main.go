@@ -48,7 +48,7 @@ func main() {
 	addr := flag.String("addr", "localhost:8090", "listen address; loopback only")
 	front := flag.String("front", "front", "directory holding the pages (index.html, static/)")
 	dbPath := flag.String("db", "", "SQLite file to keep between runs (default: a new temporary one)")
-	ytdlp := flag.String("ytdlp", "", "yt-dlp binary: real search and metadata (default: fake tracks, no network)")
+	ytdlp := flag.String("ytdlp", "", "yt-dlp binary: real search, metadata and YouTube/Deezer playlist imports (default: fake tracks, no network)")
 	player := flag.String("player", "fake", `"fake": an in-process player that "plays" each track for -track-time; "page": print a token for /player/login`)
 	trackTime := flag.Duration("track-time", 15*time.Second, "how long the fake player plays a track")
 	flag.Parse()
@@ -102,12 +102,19 @@ func run(addr, front, dbPath, ytdlp, player string, trackTime time.Duration) err
 		return fmt.Errorf("seed: %w", err)
 	}
 
-	var res ws.Resolver = fakeResolver{}
-	if ytdlp != "" {
-		res = track.NewResolver(ytdlp)
-	}
 	sess := &auth.Sessions{Store: st, Cfg: cfg, Now: time.Now}
-	hub := ws.NewHub(cfg, st, sess, res)
+	var hub *ws.Hub
+	if ytdlp != "" {
+		// Real search, metadata and imports (YouTube, and Deezer matched through
+		// MusicBrainz and YouTube); Spotify needs app credentials, so it stays off.
+		res := track.NewResolver(ytdlp)
+		hub = ws.NewHub(cfg, st, sess, res)
+		hub.Import = &track.Importer{YT: res, MB: track.NewMusicBrainz("https://musicbrainz.org"), DZ: track.NewDeezer("https://api.deezer.com")}
+	} else {
+		// No network: any YouTube playlist link imports made-up tracks.
+		hub = ws.NewHub(cfg, st, sess, fakeResolver{})
+		hub.Import = &track.Importer{YT: fakeResolver{}}
+	}
 	sess.OnLogout = hub.CloseSession
 
 	// No OIDC: /auth/login is the dev login page below, so Deps.OIDC stays nil.
@@ -274,6 +281,22 @@ func (fakeResolver) Search(_ context.Context, _, query string) ([]store.Track, e
 		out[i] = fakeTrack(fmt.Sprintf("s%08d%02d", n, i), fmt.Sprintf("%s #%d", query, i+1))
 	}
 	return out, nil
+}
+
+func (f fakeResolver) SearchTop5(ctx context.Context, query string) ([]store.Track, error) {
+	ts, err := f.Search(ctx, "yt", query)
+	return ts[:5], err
+}
+
+// Playlist returns 25 made-up tracks named after the playlist id.
+func (fakeResolver) Playlist(_ context.Context, ref track.PlaylistRef, limit int) (track.Playlist, error) {
+	n := searches.Add(1) % 1e8
+	p := track.Playlist{Name: "Imported " + ref.ID}
+	for i := range min(25, limit+1) {
+		t := fakeTrack(fmt.Sprintf("p%08d%02d", n, i), fmt.Sprintf("Imported song %d", i+1))
+		p.Entries = append(p.Entries, track.Entry{Artist: t.Uploader, Title: t.Title, DurationS: t.DurationS, Track: &t})
+	}
+	return p, nil
 }
 
 // fakePlayer connects as the default room's player and reports each track as

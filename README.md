@@ -33,6 +33,7 @@ go run -tags dev ./cmd/teubby-dev    # from the repository root, then open http:
 
 - **Logins**: the login page offers three fake users: Alice (global admin), Bob (manager of the default room) and Carol (member). Open a private window to be two of them at once. Alice has a 30-track folder, "Dev mix", to queue or use as an active playlist.
 - **Player**: by default an in-process fake player "plays" each track for `-track-time` (15 s). With `-player page` it prints a token for `/player/login` instead; real playback also needs `-ytdlp "$(command -v yt-dlp)"`, since the default resolver makes up tracks without touching the network.
+- **Playlist import**: without `-ytdlp`, any YouTube playlist link imports 25 made-up tracks; Deezer and Spotify links answer `source_disabled`. With `-ytdlp`, YouTube and Deezer links import for real; Spotify needs app credentials and stays off.
 - **Data**: a new SQLite database in a temporary directory, deleted on exit; `-db <file>` keeps one between runs. It reads no `TEUBBY_*` variable, so it never reaches a real database.
 - **Never in production**: every file has `//go:build dev`, so `go build ./...`, the Nix package and the images leave it out (`go list ./...` doesn't list it), and it refuses to listen on anything but loopback. `cmd/teubby`'s tests vet it with `-tags dev` so it keeps compiling.
 
