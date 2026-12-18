@@ -51,6 +51,7 @@ type MeView struct {
 	Role            string `json:"role"`       // "member", "manager" or "admin" (global admin); empty for the player
 	CanManage       bool   `json:"can_manage"` // global admin or manager of this room
 	InRotation      bool   `json:"in_rotation"`
+	ActivePlaylist  int64  `json:"active_playlist"` // folder id of my active playlist in this room, 0 if none
 	GraceRemainingS *int   `json:"grace_remaining_s,omitempty"`
 }
 
@@ -66,7 +67,8 @@ type RotationEntry struct {
 	Sub      string     `json:"sub"`
 	Name     string     `json:"name"`
 	QueueLen int        `json:"queue_len"`
-	Next     *TrackView `json:"next"` // head of that person's queue, null if empty
+	Playlist bool       `json:"playlist"` // an active playlist plays when their queue is empty
+	Next     *TrackView `json:"next"`     // head of that person's queue, else of their playlist; null if none
 }
 
 type QueueEntry struct {
@@ -95,7 +97,7 @@ type State struct {
 	Me         MeView          `json:"me"`
 	Now        *NowView        `json:"now"`
 	Rotation   []RotationEntry `json:"rotation"`
-	MyQueue    []QueueEntry    `json:"my_queue"`
+	MyQueue    []QueueEntry    `json:"my_queue,omitzero"` // absent: unchanged since the previous state of this socket
 	Vote       VoteView        `json:"vote"`
 	Room       RoomView        `json:"room"`
 }
@@ -248,10 +250,18 @@ type PlayCmd struct {
 	PlayID    string `json:"play_id"`
 }
 
-// BareCmd is leave, room.leave, admin.pause and admin.resume.
+// BareCmd is leave, room.leave, admin.pause, admin.resume, queue.clear,
+// queue.shuffle and playlist.deactivate.
 type BareCmd struct {
 	Header
 	RequestID string `json:"request_id,omitempty"`
+}
+
+// PlaylistActivate makes one of my folders my active playlist in the room.
+type PlaylistActivate struct {
+	Header
+	RequestID string `json:"request_id,omitempty"`
+	FolderID  int64  `json:"folder_id"`
 }
 
 type ClearQueue struct {
@@ -415,6 +425,10 @@ var clientTypes = map[string]func() any{
 	"queue.remove":           func() any { return &QueueRemove{} },
 	"queue.move":             func() any { return &QueueMove{} },
 	"rotation.move":          func() any { return &RotationMove{} },
+	"queue.clear":            func() any { return &BareCmd{} },
+	"queue.shuffle":          func() any { return &BareCmd{} },
+	"playlist.activate":      func() any { return &PlaylistActivate{} },
+	"playlist.deactivate":    func() any { return &BareCmd{} },
 	"vote.skip":              func() any { return &PlayCmd{} },
 	"vote.unskip":            func() any { return &PlayCmd{} },
 	"skip":                   func() any { return &PlayCmd{} },

@@ -98,9 +98,20 @@
       </section>
 
       <section class="panel panel--queue" aria-labelledby="h-queue">
-        <header class="panel__head"><h2 id="h-queue">Ma file</h2><span class="panel__meta" id="queue-meta"></span></header>
+        <header class="panel__head">
+          <h2 id="h-queue">Ma file</h2>
+          <span class="panel__head-end">
+            <span class="panel__meta" id="queue-meta"></span>
+            <button type="button" class="btn btn--small btn--quiet" id="queue-shuffle" hidden>Mélanger</button>
+            <button type="button" class="btn btn--small btn--quiet btn--danger" id="queue-clear" hidden>Vider</button>
+          </span>
+        </header>
+        <p class="playlist-bar" id="playlist-bar" hidden>
+          <span>Playlist active : <strong id="playlist-name"></strong></span>
+          <button type="button" class="btn btn--small btn--quiet" id="playlist-stop">Arrêter</button>
+        </p>
         <p class="hint" id="queue-empty">Rien en attente. Cherche un morceau ou colle un lien ci-dessus pour entrer dans la rotation.</p>
-        <ul class="queue" id="queue"></ul>
+        <ul class="queue queue--mine" id="queue" aria-labelledby="h-queue" tabindex="-1"></ul>
       </section>
 
       <section class="panel panel--folders" aria-labelledby="h-folders">
@@ -150,6 +161,7 @@
     <button type="button" class="btn btn--ghost btn--danger" id="btn-leave" hidden>Je pars</button>
     <button type="button" class="btn btn--ghost btn--danger" id="btn-room-leave" hidden>Quitter cette salle</button>
     <button type="button" class="btn btn--ghost" id="btn-password" hidden>Changer le mot de passe</button>
+    <button type="button" class="btn btn--ghost" data-lang-switch></button>
     <form method="post" action="/auth/logout" class="foot__logout">
       <input type="hidden" name="csrf" value="">
       <button type="submit" class="btn btn--ghost">Se déconnecter</button>

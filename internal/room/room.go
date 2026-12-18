@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
+	"math/rand/v2"
 	"slices"
 	"time"
 
@@ -20,6 +22,7 @@ var (
 	ErrNotFound       = errors.New("not found")
 	ErrForbidden      = errors.New("forbidden")
 	ErrVoteNotAllowed = errors.New("vote not allowed")
+	ErrEmptyPlaylist  = errors.New("empty playlist")
 	ErrInternal       = errors.New("internal error")
 )
 
@@ -55,11 +58,20 @@ type Item struct {
 	Track store.Track
 }
 
+// Playlist is a member's active playlist: when their turn comes with an empty
+// queue, its next track plays, and it loops. It keeps them in the rotation.
+type Playlist struct {
+	FolderID int64
+	Next     *store.Track // upcoming track, for display (nil: unknown); never mutated
+	lastPos  int64        // folder_items.position of the last track played
+}
+
 // Snapshot is the whole room state. Slices and maps are never mutated after publication.
 type Snapshot struct {
 	Now            *NowPlaying
 	Rotation       []Member
 	Queues         map[string][]Item
+	Playlists      map[string]Playlist
 	Names          map[string]string
 	GraceRemaining map[string]time.Duration
 	Voters         []string // eligible voters' subs
@@ -106,6 +118,17 @@ type (
 		CanManage bool
 		Member    string
 		Index     int
+	}
+	ClearQueue   struct{ Sub string } // own queue; an active playlist keeps its owner in the rotation
+	ShuffleQueue struct{ Sub string }
+	SetPlaylist  struct { // FolderID must be Sub's (checked by the hub); 0 stops the playlist
+		Sub, Name string
+		IsAdmin   bool // global admins need no membership
+		FolderID  int64
+	}
+	FolderDeleted struct { // stops the playlist of that folder, if active
+		Sub      string
+		FolderID int64
 	}
 	VoteSkip   struct{ Sub, PlayID string }
 	UnvoteSkip struct{ Sub, PlayID string }
@@ -192,6 +215,7 @@ type Room struct {
 	p              persisted
 	rotation       []string
 	queues         map[string][]Item
+	playlists      map[string]Playlist
 	names          map[string]string
 	votes          Votes
 	conns          map[string]int
@@ -208,7 +232,7 @@ func New(ctx context.Context, cfg config.Config, st *store.Store, hub Hub, clock
 	r := &Room{
 		id: id, cfg: cfg, st: st, hub: hub, clock: clock, tickEvery: 5 * time.Second,
 		cmds: make(chan envelope, 64), done: make(chan struct{}),
-		queues: map[string][]Item{}, names: map[string]string{}, conns: map[string]int{},
+		queues: map[string][]Item{}, playlists: map[string]Playlist{}, names: map[string]string{}, conns: map[string]int{},
 		disconnectedAt: map[string]time.Time{}, pending: map[string][]Notice{}, pendingSince: map[string]time.Time{},
 	}
 	var err error
@@ -228,6 +252,13 @@ func New(ctx context.Context, cfg config.Config, st *store.Store, hub Hub, clock
 		if err := r.loadName(ctx, sub); err != nil {
 			return nil, err
 		}
+	}
+	pls, err := st.ActivePlaylists(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	for sub, p := range pls {
+		r.playlists[sub] = Playlist{FolderID: p.FolderID, Next: r.peek(ctx, p.FolderID, p.LastPosition), lastPos: p.LastPosition}
 	}
 	row, err := st.LoadRoom(ctx, id)
 	if err != nil {
@@ -330,6 +361,20 @@ func (r *Room) handle(c Cmd) error {
 		return r.moveItem(c)
 	case MoveMember:
 		return r.moveMember(c)
+	case ClearQueue:
+		return r.clearQueue(c.Sub)
+	case ShuffleQueue:
+		return r.shuffleQueue(c.Sub)
+	case SetPlaylist:
+		if c.FolderID == 0 {
+			return r.stopPlaylist(c.Sub)
+		}
+		return r.setPlaylist(c)
+	case FolderDeleted:
+		if p, ok := r.playlists[c.Sub]; ok && p.FolderID == c.FolderID {
+			return r.stopPlaylist(c.Sub)
+		}
+		return nil
 	case VoteSkip:
 		return r.vote(c.Sub, c.PlayID, true)
 	case UnvoteSkip:
@@ -397,28 +442,59 @@ func (r *Room) persist(fn func(tx *store.Store) error) error {
 	return nil
 }
 
+// checkMember fails with ErrForbidden unless sub is a member of the room.
+// Checked in the room, serialized with the Leave the hub posts after deleting
+// a membership: an add racing a removal can never land after it.
+func (r *Room) checkMember(sub string, isAdmin bool) error {
+	if isAdmin { // global admins need no membership
+		return nil
+	}
+	if _, err := r.st.MemberRole(context.Background(), r.id, sub); errors.Is(err, store.ErrNotFound) {
+		return ErrForbidden
+	} else if err != nil {
+		slog.Error("room: membership check", "err", err)
+		return ErrInternal
+	}
+	return nil
+}
+
+// joined returns the rotation with sub in it, inserted at the end of the round if absent.
+func (r *Room) joined(sub string) []string {
+	if contains(r.rotation, sub) {
+		return r.rotation
+	}
+	curOwner := ""
+	if r.p.cur != nil {
+		curOwner = r.p.cur.Owner
+	}
+	return Insert(r.rotation, sub, curOwner)
+}
+
+// turnLen is the queue length Next sees: an active playlist never runs out.
+func (r *Room) turnLen(sub string) int {
+	if _, ok := r.playlists[sub]; ok {
+		return -1
+	}
+	return len(r.queues[sub])
+}
+
+// without returns the rotation without sub if they have nothing left to play
+// once their queue is q.
+func (r *Room) without(sub string, q []Item) []string {
+	if _, ok := r.playlists[sub]; ok || len(q) > 0 {
+		return r.rotation
+	}
+	return Remove(r.rotation, sub)
+}
+
 func (r *Room) addItem(c AddItem) error {
-	// Checked here, serialized with the Leave the hub posts after deleting a
-	// membership: an add racing a removal can never land after it.
-	if !c.IsAdmin {
-		if _, err := r.st.MemberRole(context.Background(), r.id, c.Sub); errors.Is(err, store.ErrNotFound) {
-			return ErrForbidden
-		} else if err != nil {
-			slog.Error("room: membership check", "err", err)
-			return ErrInternal
-		}
+	if err := r.checkMember(c.Sub, c.IsAdmin); err != nil {
+		return err
 	}
 	if len(r.queues[c.Sub]) >= r.cfg.MaxQueue {
 		return ErrQueueFull
 	}
-	rot := r.rotation
-	if !contains(rot, c.Sub) {
-		curOwner := ""
-		if r.p.cur != nil {
-			curOwner = r.p.cur.Owner
-		}
-		rot = Insert(rot, c.Sub, curOwner)
-	}
+	rot := r.joined(c.Sub)
 	var id int64
 	err := r.persist(func(tx *store.Store) error {
 		ctx := context.Background()
@@ -452,10 +528,7 @@ func (r *Room) removeItem(c RemoveItem) error {
 				return ErrForbidden
 			}
 			nq := append(append([]Item{}, q[:i]...), q[i+1:]...)
-			rot := r.rotation
-			if len(nq) == 0 {
-				rot = Remove(rot, owner)
-			}
+			rot := r.without(owner, nq)
 			err := r.persist(func(tx *store.Store) error {
 				if err := tx.RemoveQueueItem(context.Background(), r.id, it.ID); err != nil {
 					return err
@@ -484,15 +557,130 @@ func (r *Room) moveItem(c MoveItem) error {
 	if nq == nil {
 		return nil
 	}
+	if first, last := nq[0].ID == c.ItemID, nq[len(nq)-1].ID == c.ItemID; first || last { // one UPDATE, whatever the queue length
+		err := r.persist(func(tx *store.Store) error {
+			return tx.MoveQueueItemToEdge(context.Background(), r.id, c.Sub, c.ItemID, first)
+		})
+		if err != nil {
+			return err
+		}
+		r.queues[c.Sub] = nq
+		return nil
+	}
+	return r.saveOrder(c.Sub, nq)
+}
+
+// shuffleQueue puts sub's queue in a random order.
+func (r *Room) shuffleQueue(sub string) error {
+	q := r.queues[sub]
+	if len(q) < 2 {
+		return nil
+	}
+	nq := slices.Clone(q)
+	rand.Shuffle(len(nq), func(i, j int) { nq[i], nq[j] = nq[j], nq[i] })
+	return r.saveOrder(sub, nq)
+}
+
+// saveOrder makes nq, a permutation of sub's queue, their queue.
+func (r *Room) saveOrder(sub string, nq []Item) error {
 	ids := make([]int64, len(nq))
 	for i, it := range nq {
 		ids[i] = it.ID
 	}
-	if err := r.persist(func(tx *store.Store) error { return tx.SetQueueOrder(context.Background(), r.id, c.Sub, ids) }); err != nil {
+	if err := r.persist(func(tx *store.Store) error { return tx.SetQueueOrder(context.Background(), r.id, sub, ids) }); err != nil {
 		return err
 	}
-	r.queues[c.Sub] = nq
+	r.queues[sub] = nq
 	return nil
+}
+
+// clearQueue empties sub's own queue. Unlike Leave, an active playlist keeps
+// playing and keeps them in the rotation.
+func (r *Room) clearQueue(sub string) error {
+	if len(r.queues[sub]) == 0 {
+		return nil
+	}
+	rot := r.without(sub, nil)
+	err := r.persist(func(tx *store.Store) error {
+		if err := tx.DeleteQueue(context.Background(), r.id, sub); err != nil {
+			return err
+		}
+		return tx.SetRotation(context.Background(), r.id, rot)
+	})
+	if err != nil {
+		return err
+	}
+	delete(r.queues, sub)
+	r.rotation = rot
+	slog.Info("queue cleared", "sub", sub)
+	return nil
+}
+
+// setPlaylist makes c.FolderID the active playlist of c.Sub, from its first
+// track, and puts them in the rotation.
+func (r *Room) setPlaylist(c SetPlaylist) error {
+	if err := r.checkMember(c.Sub, c.IsAdmin); err != nil {
+		return err
+	}
+	_, first, err := r.st.NextFolderTrack(context.Background(), c.FolderID, 0)
+	if errors.Is(err, store.ErrNotFound) {
+		return ErrEmptyPlaylist
+	} else if err != nil {
+		slog.Error("room: playlist head", "err", err)
+		return ErrInternal
+	}
+	rot := r.joined(c.Sub)
+	err = r.persist(func(tx *store.Store) error {
+		if err := tx.SetActivePlaylist(context.Background(), r.id, c.Sub, c.FolderID); err != nil {
+			return err
+		}
+		return tx.SetRotation(context.Background(), r.id, rot)
+	})
+	if err != nil {
+		return err
+	}
+	r.playlists[c.Sub] = Playlist{FolderID: c.FolderID, Next: &first}
+	r.rotation = rot
+	r.names[c.Sub] = c.Name
+	slog.Info("playlist on", "sub", c.Sub, "folder", c.FolderID)
+	r.startNext()
+	return nil
+}
+
+// stopPlaylist stops sub's active playlist; with an empty queue they leave the rotation.
+func (r *Room) stopPlaylist(sub string) error {
+	if _, ok := r.playlists[sub]; !ok {
+		return nil
+	}
+	rot := r.rotation
+	if len(r.queues[sub]) == 0 {
+		rot = Remove(rot, sub)
+	}
+	err := r.persist(func(tx *store.Store) error {
+		if err := tx.ClearActivePlaylist(context.Background(), r.id, sub); err != nil {
+			return err
+		}
+		return tx.SetRotation(context.Background(), r.id, rot)
+	})
+	if err != nil {
+		return err
+	}
+	delete(r.playlists, sub)
+	r.rotation = rot
+	slog.Info("playlist off", "sub", sub)
+	return nil
+}
+
+// peek returns the track of folderID after position pos, or nil (empty folder, error).
+func (r *Room) peek(ctx context.Context, folderID, pos int64) *store.Track {
+	_, t, err := r.st.NextFolderTrack(ctx, folderID, pos)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			slog.Warn("room: playlist peek", "folder", folderID, "err", err)
+		}
+		return nil
+	}
+	return &t
 }
 
 // moveMember changes the order of turns. Index 0 plays next.
@@ -534,23 +722,28 @@ func (r *Room) setQueue(sub string, q []Item) {
 	}
 }
 
-// dropMember removes sub from the rotation and deletes their queue. The
-// current track, even if theirs, keeps playing.
+// dropMember removes sub from the rotation, deletes their queue and stops
+// their playlist. The current track, even if theirs, keeps playing.
 func (r *Room) dropMember(sub string) (bool, error) {
-	if len(r.queues[sub]) == 0 && !contains(r.rotation, sub) {
+	if _, active := r.playlists[sub]; !active && len(r.queues[sub]) == 0 && !contains(r.rotation, sub) {
 		return false, nil
 	}
 	rot := Remove(r.rotation, sub)
 	err := r.persist(func(tx *store.Store) error {
-		if err := tx.DeleteQueue(context.Background(), r.id, sub); err != nil {
+		ctx := context.Background()
+		if err := tx.DeleteQueue(ctx, r.id, sub); err != nil {
 			return err
 		}
-		return tx.SetRotation(context.Background(), r.id, rot)
+		if err := tx.ClearActivePlaylist(ctx, r.id, sub); err != nil {
+			return err
+		}
+		return tx.SetRotation(ctx, r.id, rot)
 	})
 	if err != nil {
 		return false, err
 	}
 	delete(r.queues, sub)
+	delete(r.playlists, sub)
 	r.rotation = rot
 	if cur := r.p.cur; cur != nil && cur.Owner == sub {
 		cur.ownerDropped = true
@@ -598,6 +791,7 @@ func (r *Room) publish() {
 	now := r.clock.Now()
 	s := Snapshot{
 		Queues:         make(map[string][]Item, len(r.queues)),
+		Playlists:      maps.Clone(r.playlists),
 		Names:          make(map[string]string, len(r.names)),
 		GraceRemaining: map[string]time.Duration{},
 		Paused:         r.p.paused,

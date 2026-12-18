@@ -78,8 +78,11 @@ type conn struct {
 	user   store.User // clients only
 	roomID int64      // client: 0 for a lobby socket; player: its room
 	role   string     // membership role in roomID, for display only (rights are reread per command); guarded by h.mu
-	idHash []byte
-	cancel context.CancelFunc
+	// The queue last sent in a state (queueSent: one was); guarded by h.mu.
+	sentQueue []room.Item
+	queueSent bool
+	idHash    []byte
+	cancel    context.CancelFunc
 }
 
 func (c *conn) closeWith(code websocket.StatusCode, reason string) {
@@ -401,6 +404,16 @@ func (h *Hub) handleClient(ctx context.Context, c *conn, msg any, reqID string) 
 		cmd = room.MoveItem{Sub: sub, ItemID: m.ItemID, Index: m.Index}
 	case *RotationMove:
 		cmd = room.MoveMember{CanManage: canManage, Member: m.Sub, Index: m.Index}
+	case *PlaylistActivate:
+		if m.FolderID == 0 {
+			h.sendError(c, m.RequestID, ErrBadMessage)
+			return
+		}
+		if err := h.Store.OwnsFolder(ctx, sub, m.FolderID); err != nil {
+			h.sendError(c, m.RequestID, err)
+			return
+		}
+		cmd = room.SetPlaylist{Sub: sub, Name: c.user.Name, IsAdmin: isAdmin, FolderID: m.FolderID}
 	case *PlayCmd:
 		switch m.Type {
 		case "vote.skip":
@@ -414,6 +427,12 @@ func (h *Hub) handleClient(ctx context.Context, c *conn, msg any, reqID string) 
 		switch m.Type {
 		case "leave":
 			cmd = room.Leave{Sub: sub}
+		case "queue.clear":
+			cmd = room.ClearQueue{Sub: sub}
+		case "queue.shuffle":
+			cmd = room.ShuffleQueue{Sub: sub}
+		case "playlist.deactivate":
+			cmd = room.SetPlaylist{Sub: sub}
 		case "room.leave":
 			h.leaveRoom(ctx, c)
 			return
@@ -569,6 +588,7 @@ var errorCodes = []struct {
 	{room.ErrForbidden, "forbidden", "action non autorisée"},
 	{room.ErrVoteNotAllowed, "vote_not_allowed", "vote impossible"},
 	{room.ErrBusy, "busy", "occupé, réessaie dans un instant"},
+	{room.ErrEmptyPlaylist, "playlist_empty", "ce dossier est vide"},
 	{track.ErrSourceDisabled, "source_disabled", "source non configurée"},
 	{auth.ErrSpotifyNotConnected, "spotify_not_connected", "compte Spotify non connecté"},
 	{track.ErrInvalidKey, "bad_request", "message invalide"},
@@ -605,17 +625,33 @@ func (h *Hub) Publish(roomID int64, s room.Snapshot) {
 }
 
 // fanOut sends the state of roomID to its sockets. Caller holds h.mu.
+// A queue can hold hundreds of tracks: my_queue is left out when that socket
+// already has it.
 func (h *Hub) fanOut(roomID int64, s room.Snapshot) {
 	rt := h.rooms[roomID]
 	for c := range h.clients {
-		if c.roomID == roomID {
-			c.enqueue(h.stateFor(c.user, c.role, rt, s))
+		if c.roomID != roomID {
+			continue
 		}
+		st := h.stateFor(c.user, c.role, rt, s)
+		if q := s.Queues[c.user.Sub]; c.queueSent && sameItems(q, c.sentQueue) {
+			st.MyQueue = nil
+		} else {
+			c.sentQueue, c.queueSent = q, true
+		}
+		c.enqueue(st)
 	}
 	// The kiosk bar needs owner and next name; it gets the same view as an anonymous client.
 	if p := h.players[roomID]; p != nil {
 		p.enqueue(h.stateFor(store.User{}, "", rt, s))
 	}
+}
+
+// sameItems reports whether a and b are the same published queue. The room
+// never mutates a published slice (a change makes a new slice, or appends past
+// its end), so the same first element and length mean the same items.
+func sameItems(a, b []room.Item) bool {
+	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
 }
 
 func trackView(t store.Track) TrackView {
@@ -645,14 +681,19 @@ func (h *Hub) stateFor(u store.User, role string, rt *roomRT, s room.Snapshot) S
 		st.Me.GraceRemainingS = &secs
 	}
 	for _, m := range s.Rotation {
-		e := RotationEntry{Sub: m.Sub, Name: m.Name, QueueLen: m.QueueLen}
+		pl, active := s.Playlists[m.Sub]
+		e := RotationEntry{Sub: m.Sub, Name: m.Name, QueueLen: m.QueueLen, Playlist: active}
 		if q := s.Queues[m.Sub]; len(q) > 0 { // snapshot already holds every queue: only the head is exposed
 			v := trackView(q[0].Track)
+			e.Next = &v
+		} else if pl.Next != nil {
+			v := trackView(*pl.Next)
 			e.Next = &v
 		}
 		st.Rotation = append(st.Rotation, e)
 		st.Me.InRotation = st.Me.InRotation || m.Sub == u.Sub
 	}
+	st.Me.ActivePlaylist = s.Playlists[u.Sub].FolderID
 	for _, it := range s.Queues[u.Sub] {
 		st.MyQueue = append(st.MyQueue, QueueEntry{it.ID, trackView(it.Track)})
 	}

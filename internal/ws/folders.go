@@ -64,6 +64,9 @@ func (h *Hub) handleFolder(ctx context.Context, c *conn, m *FolderCmd) {
 		err = h.Store.DeleteFolder(ctx, sub, m.FolderID)
 		if err == nil {
 			h.cancelImportInto(sub, m.FolderID)
+			for _, rm := range h.allRooms() { // the database row is gone already (cascade)
+				rm.Post(room.FolderDeleted{Sub: sub, FolderID: m.FolderID})
+			}
 		}
 	case "folder.remove":
 		err = h.Store.RemoveFolderItem(ctx, sub, m.FolderID, m.EntryID)

@@ -201,12 +201,12 @@ Times: `server_time` and `position_at` are Unix **milliseconds** from the server
 Room sockets only (never on a lobby socket): sent on connection and after every change of that room. Always render the last `state` received on the current connection.
 ```json
 {"v":1,"type":"state","server_time":1765300000123,
- "me":{"sub":"alice","name":"Alice","is_admin":false,"role":"member","can_manage":false,"in_rotation":true},
+ "me":{"sub":"alice","name":"Alice","is_admin":false,"role":"member","can_manage":false,"in_rotation":true,"active_playlist":0},
  "now":{"play_id":"9f2c…32 hex","owner":{"sub":"bob","name":"Bob"},"position_s":42.5,"position_at":1765299998000,
         "track":{"source":"yt","source_id":"dQw4w9WgXcQ","title":"…","uploader":"…","duration_s":213,
                  "thumbnail_url":"https://i.ytimg.com/…","url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ"}},
- "rotation":[{"sub":"chloe","name":"Chloé","queue_len":2,"next":{"source":"sc","source_id":"1234","title":"…","uploader":"…","duration_s":240,"thumbnail_url":"","url":"…"}},
-             {"sub":"alice","name":"Alice","queue_len":0,"next":null}],
+ "rotation":[{"sub":"chloe","name":"Chloé","queue_len":2,"playlist":false,"next":{"source":"sc","source_id":"1234","title":"…","uploader":"…","duration_s":240,"thumbnail_url":"","url":"…"}},
+             {"sub":"alice","name":"Alice","queue_len":0,"playlist":false,"next":null}],
  "my_queue":[{"item_id":12,"track":{"source":"yt","source_id":"…","title":"…","uploader":"…","duration_s":180,"thumbnail_url":"","url":"…"}}],
  "vote":{"count":1,"threshold":4,"voters":["Chloé"],"i_voted":false},
  "room":{"slug":"default","name":"Salle","paused":false,"player_online":true,"player_stalled":false}}
@@ -214,10 +214,12 @@ Room sockets only (never on a lobby socket): sent on connection and after every 
 - `room` is the socket's room: its `slug`, `name` and state (pause, player, stall are per room).
 - `me.role` is `"member"`, `"manager"` or `"admin"` (a global admin, member or not; `me.is_admin` is true then). `me.can_manage` is true for managers and global admins: show the pause, resume, skip and clear buttons, the room invites and the member list. Both are empty or false in the player's `state`.
 - `now` is `null` when nothing plays. `rotation` is in play order: the first entry is served next.
-- `rotation[].next` is the head of that person's queue (same shape as `now.track` and `my_queue[].track`), or `null` when their queue is empty. The page computes ETAs itself from `duration_s`. The player's `state` carries it too.
+- `rotation[].next` is the head of that person's queue (same shape as `now.track` and `my_queue[].track`), else the next track of their active playlist (`rotation[].playlist`), or `null`. The page computes ETAs itself from `duration_s`. The player's `state` carries it too.
 - "dans N morceaux": count the members before you in `rotation`, plus 1 if `now` is not yours.
 - `me.grace_remaining_s` only appears while the server counts you as disconnected.
-- `vote.threshold` is a strict majority of the eligible voters: `n/2 + 1` (integer division), where `n` counts the rotation members with a non-empty queue, minus the owner of the current track. Only they can vote; presence does not matter. A vote stops counting when its voter leaves the rotation (queue emptied, `leave`, presence expiry, admin clear), and the threshold is rechecked after every change. With nobody eligible, `threshold` is 1 and nobody can vote.
+- `me.active_playlist` is the id of your folder playing as your active playlist in this room, `0` if none. When your turn comes with an empty queue, its next track plays; after the last one it starts over. It keeps you in the rotation; `leave`, presence expiry, an admin clear or deleting the folder stop it.
+- `my_queue` is left out when your queue did not change since the previous `state` on this socket: keep the last one. It is always in the first `state`.
+- `vote.threshold` is a strict majority of the eligible voters: `n/2 + 1` (integer division), where `n` counts the rotation members with a non-empty queue or an active playlist, minus the owner of the current track. Only they can vote; presence does not matter. A vote stops counting when its voter leaves the rotation (queue emptied, `leave`, presence expiry, admin clear), and the threshold is rechecked after every change. With nobody eligible, `threshold` is 1 and nobody can vote.
 - `vote.voters` holds display names.
 - Mirror position: `now.position_s + (server_time − now.position_at)/1000`. Correct for the gap between your clock and `server_time` when you receive the message, and seek again when you drift by more than 2 s.
 
@@ -287,7 +289,7 @@ Reply to `search`, to the connection that sent it.
 ```json
 {"v":1,"type":"notice","level":"warn","code":"queue_cleared","message":"ta file a été vidée"}
 ```
-`level`: `info`, `warn` or `error`. Codes: `track_failed` (to the owner), `queue_cleared` (to the person; delivered at the next connection to that room if they were away), `player_stalled` and `breaker_tripped` (the room's managers and the global admins connected to that room), `long_track` (the sender, after adding a track over 10 min), `folder_queued` (level `info`, reply to `folder.to_queue` without `entry_id`: how many tracks were added), `spotify_disconnected` (level `warn`, to the user: Spotify refused the refresh token, the link was deleted; a `spotify` message follows)
+`level`: `info`, `warn` or `error`. Codes: `track_failed` (to the owner), `queue_cleared` (to the person; delivered at the next connection to that room if they were away), `player_stalled` and `breaker_tripped` (the room's managers and the global admins connected to that room), `long_track` (the sender, after adding a track over 10 min), `folder_queued` (level `info`, reply to `folder.to_queue` without `entry_id`: how many tracks were added), `spotify_disconnected` (level `warn`, to the user: Spotify refused the refresh token, the link was deleted; a `spotify` message follows), `playlist_empty` (level `warn`, to the owner: their active playlist was empty at their turn and stopped)
 
 ### `error`
 Reply to a command that failed. `request_id` echoes the command's `request_id` (empty if there was none).
@@ -303,13 +305,14 @@ Reply to a command that failed. `request_id` echoes the command's `request_id` (
 | no duration, video unavailable | `unavailable` |
 | SoundCloud preview only | `preview_only` |
 | yt-dlp timeout or broken | `resolver_unavailable` |
-| queue limit (30), also for `folder.to_queue` when nothing could be added | `queue_full` |
+| queue limit (500), also for `folder.to_queue` when nothing could be added | `queue_full` |
 | unknown item or stale `play_id` | `not_found` |
 | missing rights: the `invite.*`, `account.*` and `room.*` (but `room.leave`) commands for non-admins; the manager commands for members; `member.remove` of a manager by a manager; any room command after the user lost access to the room | `forbidden` |
 | vote impossible: the voter is not in the rotation, has an empty queue, or owns the current track | `vote_not_allowed` |
 | server busy, a `queue.add` or `folder.add` already running for this user, or a `search` already running for this user, or a `playlist.import` already running for this user | `busy` |
 | `nd` used while Navidrome is not configured (`search`, `queue.add`, `folder.add`); a Spotify playlist while Spotify is not configured; `spotify.playlists` or `spotify.disconnect` while Spotify connect is not enabled | `source_disabled` |
 | `spotify.playlists` without a Spotify connection; `spotify.playlists` or a Spotify `playlist.import` when Spotify just revoked the access | `spotify_not_connected` |
+| `playlist.activate` of an empty folder | `playlist_empty` |
 | playlist unknown, private or empty; a Spotify editorial or algorithmic playlist (blocked for new Spotify apps) | `playlist_unavailable` |
 | protocol version | `incompatible_version` |
 | turned off by the policy file: `invite.*` without account invites; `account.*` without local accounts; `room_invite.*` without room invites. In declarative mode: `room.create`; `room.rename`, `room.delete`, `room.set_role` on a declared room; `member.remove`, `room_invite.*` on a declared room's socket; `invite.create` with a declared `room` (declared rooms are managed by groups) | `feature_disabled` |
@@ -338,10 +341,14 @@ Reply to a command that failed. `request_id` echoes the command's `request_id` (
 | `queue.remove` | `{"v":1,"type":"queue.remove","request_id":"r2","item_id":12}` | room | item owner or admin (an item of another room is `not_found`) |
 | `queue.move` | `{"v":1,"type":"queue.move","request_id":"r3","item_id":12,"index":0}` | room | item owner only; `index` is 0-based in the caller's queue, clamped |
 | `rotation.move` | `{"v":1,"type":"rotation.move","request_id":"r4","sub":"…","index":0}` | room | room manager or admin; `index` 0 plays next, clamped |
-| `vote.skip` | `{"v":1,"type":"vote.skip","play_id":"9f2c…"}` | room | member in the rotation with a non-empty queue, not the track owner (admins too) |
+| `queue.clear` | `{"v":1,"type":"queue.clear","request_id":"r5"}` | room | yourself: deletes your queue. Unlike `leave`, an active playlist keeps playing and keeps you in the rotation |
+| `queue.shuffle` | `{"v":1,"type":"queue.shuffle","request_id":"r6"}` | room | yourself: puts your queue in a random order |
+| `playlist.activate` | `{"v":1,"type":"playlist.activate","request_id":"p3","folder_id":1}` | room | folder owner (`not_found` otherwise), member of the room; `playlist_empty` for an empty folder. Starts from its first track and joins the rotation |
+| `playlist.deactivate` | `{"v":1,"type":"playlist.deactivate"}` | room | yourself; with an empty queue you leave the rotation |
+| `vote.skip` | `{"v":1,"type":"vote.skip","play_id":"9f2c…"}` | room | member in the rotation with a non-empty queue or an active playlist, not the track owner (admins too) |
 | `vote.unskip` | `{"v":1,"type":"vote.unskip","play_id":"9f2c…"}` | room | voter |
 | `skip` | `{"v":1,"type":"skip","play_id":"9f2c…"}` | room | track owner or manager |
-| `leave` | `{"v":1,"type":"leave"}` | room | yourself: leaves the rotation, deletes your queue in this room; you stay a member |
+| `leave` | `{"v":1,"type":"leave"}` | room | yourself: leaves the rotation, deletes your queue and stops your playlist in this room; you stay a member |
 | `room.leave` | `{"v":1,"type":"room.leave"}` | room | yourself: leaves the room for good (membership, queue and rotation slot). Your sockets on that room close with 4004 and your other sockets get `rooms` |
 | `admin.pause` | `{"v":1,"type":"admin.pause"}` | room | manager |
 | `admin.resume` | `{"v":1,"type":"admin.resume"}` | room | manager (also resets the failure breaker) |

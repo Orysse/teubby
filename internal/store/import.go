@@ -12,7 +12,7 @@ import (
 
 // importTables is every table in foreign key order.
 var importTables = []string{"users", "rooms", "room_state", "players", "sessions", "tracks", "invites", "local_accounts",
-	"spotify_links", "room_members", "room_invites", "queue_items", "rotation", "plays", "folders", "folder_items"}
+	"spotify_links", "room_members", "room_invites", "queue_items", "rotation", "plays", "folders", "folder_items", "active_playlists"}
 
 // identityTables have an identity id to move past the imported ids.
 var identityTables = []string{"rooms", "players", "invites", "room_invites", "queue_items", "folders", "folder_items"}
