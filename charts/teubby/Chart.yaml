@@ -2,8 +2,8 @@ apiVersion: v2
 name: teubby
 description: Teubby, a shared music room (Go back end with SQLite or PostgreSQL, static nginx front end)
 type: application
-version: 0.11.0
-appVersion: "0.11.0"
+version: 0.12.0
+appVersion: "0.12.0"
 home: https://github.com/Orysse/teubby
 sources:
   - https://github.com/Orysse/teubby
