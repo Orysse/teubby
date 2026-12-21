@@ -50,6 +50,22 @@ export function confirmDialog(title, text, ok) {
   });
 }
 
+// nowGuard drops clicks on the skip and vote buttons right after the on-air track
+// changed: they were aimed at the previous track. A double click on "Voter pour passer"
+// that reaches the threshold would otherwise land its second click on the new
+// owner's "Passer", which takes the same spot, and skip their track too.
+export function nowGuard(ms = 800) {
+  let playId, since = -Infinity;
+  return {
+    seen(now) {
+      const id = now?.play_id ?? null;
+      if (playId !== undefined && id !== playId) since = performance.now();
+      playId = id;
+    },
+    settled: () => performance.now() - since >= ms,
+  };
+}
+
 export const FEATURE_DISABLED = _('Fonction désactivée sur cette instance.');
 
 // The server writes notices in French: translate them, keeping their dynamic part.

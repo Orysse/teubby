@@ -1,6 +1,6 @@
 // /r/<slug>/manage: pause, queues, room invitations and members, over the room's /ws/client?room=<slug>.
 import { connect } from './ws.js';
-import { h, fill, plural, toast, toastNotice, confirmDialog, loadSession, features, FEATURE_DISABLED } from './ui.js';
+import { h, fill, plural, toast, toastNotice, confirmDialog, loadSession, features, nowGuard, FEATURE_DISABLED } from './ui.js';
 import { _ } from './i18n.js';
 import { initInvites, when } from './invites.js';
 import { slugFromPath, roomUrl, roomGuard, ROLES } from './rooms.js';
@@ -19,6 +19,7 @@ $('panel-invites').hidden = !roomInvites; $('members-note').hidden = !declarativ
 $('back-link').href = $('denied-back').href = slug ? roomUrl(slug) : '/';
 
 let state = null, conn = { state: 'connecting' }, fatalCode = null, allowed = false, memberReq = null, seq = 0;
+const onAir = nowGuard(); // a double click on Passer must not skip the next track too
 
 const guard = roomGuard(slug, () => ws.stop());
 const ws = connect({
@@ -53,6 +54,7 @@ function listMembers() { memberReq = 'm' + ++seq; send({ type: 'member.list', re
 
 function onState(m) {
   state = m;
+  onAir.seen(m.now);
   if (!m.me.can_manage) { // a plain member: nothing to do here
     ws.stop(); allowed = false;
     $('manage-body').hidden = true; $('manage-status').hidden = true; $('denied').hidden = false;
@@ -64,7 +66,7 @@ function onState(m) {
 }
 
 $('btn-pause').addEventListener('click', () => state && send({ type: state.room.paused ? 'admin.resume' : 'admin.pause' }));
-$('btn-skip').addEventListener('click', () => state?.now && send({ type: 'skip', play_id: state.now.play_id }));
+$('btn-skip').addEventListener('click', () => state?.now && onAir.settled() && send({ type: 'skip', play_id: state.now.play_id }));
 $('members-refresh').addEventListener('click', listMembers);
 
 function render() {

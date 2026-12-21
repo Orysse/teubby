@@ -1,7 +1,7 @@
 import { connect } from './ws.js';
 import { srcTag } from './src.js';
 import { initAccount } from './account.js';
-import { h, fill, plural, toast, toastNotice, confirmDialog, loadSession, features, FEATURE_DISABLED } from './ui.js';
+import { h, fill, plural, toast, toastNotice, confirmDialog, loadSession, features, nowGuard, FEATURE_DISABLED } from './ui.js';
 import { _ } from './i18n.js';
 import { slugFromPath, roomUrl, rememberRoom, renderRoomSelect, initRoomSelect, roomGuard } from './rooms.js';
 
@@ -46,6 +46,7 @@ const IMPORT_ERRORS = {
 const FATAL = [4001, 4003, 4004];
 
 let state = null;          // last `state` of the current connection
+const onAir = nowGuard();  // skip and vote clicks just after the track changed are dropped
 let clockOffset = 0;       // server_time - Date.now(), measured when the state arrived
 let pending = null;        // {id, before, playId, timer} while a queue.add runs
 let reqSeq = 0;
@@ -151,6 +152,7 @@ function onError(m) {
 function onState(s) {
   if (!('my_queue' in s)) s.my_queue = state?.my_queue ?? []; // left out when unchanged: keep the same array
   state = s;
+  onAir.seen(s.now);
   clockOffset = s.server_time - Date.now();
   // Mark items added since the previous state as new (not on the first state).
   const ids = new Set(s.my_queue.map((q) => q.item_id));
@@ -321,9 +323,9 @@ function renderSearch() {
 }
 
 // --- actions ---
-$('btn-skip').addEventListener('click', () => state?.now && send({ type: 'skip', play_id: state.now.play_id }));
+$('btn-skip').addEventListener('click', () => state?.now && onAir.settled() && send({ type: 'skip', play_id: state.now.play_id }));
 $('btn-vote').addEventListener('click', () => {
-  if (!state?.now || !state.me.in_rotation) return;
+  if (!state?.now || !state.me.in_rotation || !onAir.settled()) return;
   send({ type: state.vote.i_voted ? 'vote.unskip' : 'vote.skip', play_id: state.now.play_id });
 });
 $('btn-leave').addEventListener('click', async () => {
