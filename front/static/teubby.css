@@ -186,6 +186,13 @@ a.btn { text-decoration: none; }
 .queue__rm { min-width: 32px; padding: 0 8px; background: transparent; color: var(--ink-muted); border: 1px solid var(--line); }
 .queue__rm:hover { color: var(--danger); border-color: var(--danger); }
 .queue__up:hover { color: var(--blue); border-color: var(--blue); }
+/* My queue can hold hundreds of tracks: it scrolls, and off-screen rows skip layout and paint. */
+.queue--mine { max-height: 70vh; overflow-y: auto; overscroll-behavior: contain; }
+.queue--mine > li { content-visibility: auto; contain-intrinsic-size: auto 65px; cursor: grab; }
+.queue--mine > li.is-first .queue__top, .queue--mine > li.is-last .queue__bottom { visibility: hidden; }
+.queue--mine > li.is-drop-before { box-shadow: inset 0 3px 0 var(--blue); }
+.queue--mine > li.is-drop-after { box-shadow: inset 0 -3px 0 var(--blue); }
+.playlist-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 16px; border-bottom: 1px solid var(--line); font-size: 14px; }
 .queue__rm svg { width: 14px; height: 14px; stroke: currentColor; stroke-width: 2; fill: none; }
 .queue__acts { display: flex; align-items: center; gap: 8px; }
 .queue--folder li { grid-template-columns: 48px minmax(0, 1fr) auto auto; }
@@ -195,6 +202,9 @@ a.btn { text-decoration: none; }
 
 /* ---- Folders ---- */
 .folders > li + li { border-top: 1px solid var(--line); }
+.folder__head { display: flex; align-items: center; }
+.folder__play { flex: none; margin-right: 16px; }
+.folder__play[aria-pressed="true"] { color: var(--blue); }
 .folder__toggle { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 0 16px; background: transparent; border: 0; text-align: left; cursor: pointer; }
 .folder__toggle:hover { background: var(--neutral); }
 .folder__toggle:focus-visible { outline-offset: -2px; }
@@ -257,6 +267,7 @@ a.btn { text-decoration: none; }
 .foot { border-top: 1px solid var(--line); background: var(--neutral); }
 .foot__inner { max-width: 1120px; margin: 0 auto; padding: 16px 24px; display: flex; flex-wrap: wrap; gap: 8px; }
 .foot__logout { margin-left: auto; }
+.login__lang { display: block; margin: 16px auto 0; }
 
 .toasts { position: fixed; right: 16px; bottom: 16px; z-index: 30; display: grid; gap: 8px; width: min(380px, calc(100vw - 32px)); pointer-events: none; }
 .toast { pointer-events: auto; padding: 12px 16px; background: var(--ink); color: #fff; border-left: 4px solid var(--rose); font-size: 14px; animation: toast-in 200ms var(--ease); }
@@ -290,7 +301,9 @@ a.btn { text-decoration: none; }
   .menu__item { min-height: 44px; }
   .queue__title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; overflow-wrap: anywhere; }
   .queue--folder li { grid-template-columns: 48px minmax(0, 1fr); }
-  .queue--folder .queue__acts { grid-column: 2; }
+  .queue--folder .queue__acts, .queue--mine .queue__acts { grid-column: 2; }
+  .queue.queue--mine > li { grid-template-columns: 48px minmax(0, 1fr); contain-intrinsic-size: auto 110px; }
+  .folder__name .tag { display: none; } /* the pressed "Arrêter" button says it, the name needs the room */
   .folder__tools .btn { flex: 1 1 auto; }
   .choice__acts .btn { flex: 1 1 auto; }
   .unmatched { flex-direction: column; align-items: stretch; }

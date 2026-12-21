@@ -90,6 +90,8 @@ type env struct {
 	hub    *fakeHub
 	room   *Room
 	cancel context.CancelFunc
+
+	folders int // folders made by folder(), for unique names
 }
 
 func testConfig() config.Config {

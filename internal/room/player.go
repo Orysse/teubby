@@ -16,8 +16,6 @@ func newPlayID() string {
 	return hex.EncodeToString(b)
 }
 
-func (r *Room) qlen(sub string) int { return len(r.queues[sub]) }
-
 func (r *Room) sendPlay(c *current) {
 	var gain *float64
 	if c.track.Source == "nd" {
@@ -34,23 +32,44 @@ func (r *Room) startNext() {
 	if r.p.paused || !r.playerOnline || r.p.cur != nil {
 		return
 	}
-	sub, rot, ok := Next(r.rotation, r.qlen)
+	sub, rot, ok := Next(r.rotation, r.turnLen)
 	if !ok {
 		return
 	}
-	item := r.queues[sub][0]
+	ctx := context.Background()
+	pl, fromPlaylist := r.playlists[sub]
+	fromPlaylist = fromPlaylist && len(r.queues[sub]) == 0 // the queue goes first
+	var item Item
+	if fromPlaylist {
+		pos, t, err := r.st.NextFolderTrack(ctx, pl.FolderID, pl.lastPos)
+		if errors.Is(err, store.ErrNotFound) { // emptied since it was activated
+			if r.stopPlaylist(sub) == nil {
+				r.notify(sub, Notice{"warn", "playlist_empty", "ta playlist active est vide : elle est arrêtée"})
+				r.startNext() // ends: every call stops one playlist or plays
+			}
+			return
+		} else if err != nil {
+			slog.Error("room: playlist next", "err", err)
+			return
+		}
+		item, pl.lastPos = Item{Track: t}, pos
+		pl.Next = r.peek(ctx, pl.FolderID, pos)
+	} else {
+		item = r.queues[sub][0]
+	}
 	now := r.clock.Now()
 	c := &current{PlayID: newPlayID(), ItemID: item.ID, Owner: sub, TrackKey: item.Track.Key, track: item.Track,
 		sentAt: now, lastProgressAt: now, positionAt: now}
 	np := r.p
 	np.cur = c
 	err := r.persist(func(tx *store.Store) error {
-		ctx := context.Background()
-		popped, err := tx.PopQueueItem(ctx, r.id, sub)
-		if err != nil {
+		if fromPlaylist {
+			if err := tx.SetPlaylistPosition(ctx, r.id, sub, pl.lastPos); err != nil {
+				return err
+			}
+		} else if popped, err := tx.PopQueueItem(ctx, r.id, sub); err != nil {
 			return err
-		}
-		if popped.ID != item.ID {
+		} else if popped.ID != item.ID {
 			return errors.New("queue out of sync with database")
 		}
 		if err := tx.SetRotation(ctx, r.id, rot); err != nil {
@@ -64,12 +83,16 @@ func (r *Room) startNext() {
 	if err != nil {
 		return
 	}
-	r.setQueue(sub, r.queues[sub][1:])
+	if fromPlaylist {
+		r.playlists[sub] = pl
+	} else {
+		r.setQueue(sub, r.queues[sub][1:])
+	}
 	r.rotation = rot
 	r.p = np
 	r.votes = newVotes(c.PlayID)
 	r.stalled = false
-	slog.Info("play", "room", r.id, "play_id", c.PlayID, "sub", sub, "track", item.Track.Key)
+	slog.Info("play", "room", r.id, "play_id", c.PlayID, "sub", sub, "track", item.Track.Key, "playlist", fromPlaylist)
 	r.sendPlay(c)
 }
 

@@ -446,25 +446,40 @@ func (s *Store) RemoveQueueItem(ctx context.Context, roomID, id int64) error {
 }
 
 // SetQueueOrder renumbers sub's queue 1..n in the order of ids, which must be
-// exactly its items. Two passes, as (room, sub, position) is unique: first
-// below every current position, then 1..n.
+// exactly its items. (room, sub, position) is unique and Postgres checks it
+// row by row, so one statement first shifts every item below both the current
+// minimum and 1, then each item takes its rank.
 func (s *Store) SetQueueOrder(ctx context.Context, roomID int64, sub string, ids []int64) error {
 	return s.WithTx(ctx, func(tx *Store) error {
-		var floor int64
-		if err := tx.q.QueryRowContext(ctx, `SELECT COALESCE(MIN(position), 0) FROM queue_items WHERE room_id = ? AND user_sub = ?`,
-			roomID, sub).Scan(&floor); err != nil {
+		var lo, hi int64
+		if err := tx.q.QueryRowContext(ctx, `SELECT COALESCE(MIN(position), 0), COALESCE(MAX(position), 0) FROM queue_items WHERE room_id = ? AND user_sub = ?`,
+			roomID, sub).Scan(&lo, &hi); err != nil {
 			return err
 		}
-		for _, base := range []int64{min(floor, 0) - int64(len(ids)) - 1, 0} {
-			for i, id := range ids {
-				if err := mustAffect(tx.q.ExecContext(ctx, `UPDATE queue_items SET position = ? WHERE id = ? AND room_id = ? AND user_sub = ?`,
-					base+int64(i)+1, id, roomID, sub)); err != nil {
-					return err
-				}
+		if _, err := tx.q.ExecContext(ctx, `UPDATE queue_items SET position = position - ? WHERE room_id = ? AND user_sub = ?`,
+			hi-lo+1+max(lo, 0), roomID, sub); err != nil {
+			return err
+		}
+		for i, id := range ids {
+			if err := mustAffect(tx.q.ExecContext(ctx, `UPDATE queue_items SET position = ? WHERE id = ? AND room_id = ? AND user_sub = ?`,
+				i+1, id, roomID, sub)); err != nil {
+				return err
 			}
 		}
 		return nil
 	})
+}
+
+// MoveQueueItemToEdge puts item id first (front) or last in sub's queue, in
+// one statement: the cheap path of a reorder.
+func (s *Store) MoveQueueItemToEdge(ctx context.Context, roomID int64, sub string, id int64, front bool) error {
+	pos := `MAX(position) + 1`
+	if front {
+		pos = `MIN(position) - 1`
+	}
+	return mustAffect(s.q.ExecContext(ctx, `UPDATE queue_items SET position =
+		(SELECT `+pos+` FROM queue_items WHERE room_id = ? AND user_sub = ?) WHERE id = ? AND room_id = ? AND user_sub = ?`,
+		roomID, sub, id, roomID, sub))
 }
 
 // PopQueueItem removes and returns the head of sub's queue.

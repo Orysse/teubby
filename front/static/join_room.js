@@ -1,6 +1,7 @@
 // /join-room#code=…: join a room from an invite link. The code lives in the fragment, is removed from the address bar
 // at once and never goes into a URL: it travels in the body of POST /api/rooms/join.
 import { loadSession, features } from './ui.js';
+import { _ } from './i18n.js';
 import { PENDING_KEY, joinRoom, roomUrl, rememberRoom } from './rooms.js';
 
 const $ = (id) => document.getElementById(id);
@@ -11,7 +12,7 @@ const invalid = () => { $('jr-status').hidden = true; $('jr-retry').hidden = tru
 
 async function run() {
   $('jr-retry').hidden = true;
-  $('jr-status').textContent = 'Vérification du lien…'; $('jr-status').hidden = false;
+  $('jr-status').textContent = _('Vérification du lien…'); $('jr-status').hidden = false;
   const me = await loadSession({ anonymous: true }); // null: network or 5xx
   const f = features(me);
   if (!f.room_invites || f.rooms_mode === 'declarative') {
@@ -27,7 +28,7 @@ async function run() {
   const { status, body } = me?.csrf ? await joinRoom(code, me.csrf) : { status: 0, body: null };
   if (status === 200 && typeof body?.slug === 'string') { rememberRoom(body.slug); location.replace(roomUrl(body.slug)); return; }
   if (status === 404) return invalid();
-  $('jr-status').textContent = 'Impossible de rejoindre la salle pour le moment.';
+  $('jr-status').textContent = _('Impossible de rejoindre la salle pour le moment.');
   $('jr-retry').hidden = false;
 }
 $('jr-retry').addEventListener('click', run);

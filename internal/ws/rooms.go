@@ -93,6 +93,17 @@ func (h *Hub) startRoom(r store.Room) error {
 	return nil
 }
 
+// allRooms returns every running room.
+func (h *Hub) allRooms() []*room.Room {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]*room.Room, 0, len(h.rooms))
+	for _, rt := range h.rooms {
+		out = append(out, rt.room)
+	}
+	return out
+}
+
 func (h *Hub) roomOf(id int64) *room.Room {
 	h.mu.Lock()
 	defer h.mu.Unlock()

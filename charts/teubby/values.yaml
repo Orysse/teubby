@@ -86,7 +86,7 @@ tuning:
   failureBreaker: 3         # consecutive failures before a room pauses
   playerReload: 4h          # player page reload interval
   longTrackWarn: 600s       # warning when a longer track is added
-  maxQueue: 30              # tracks per person
+  maxQueue: 500             # tracks per person
   maxFolders: 20            # personal folders per person
   maxFolderItems: 200       # saved tracks per folder
   playsRetention: 2160h     # play history (90 days)

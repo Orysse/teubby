@@ -482,7 +482,7 @@ Le plan est découpé en 6 phases. À la fin de chaque phase, `go build ./...` e
     | `TEUBBY_FAILURE_BREAKER` | `3` |
     | `TEUBBY_PLAYER_RELOAD` | `4h` |
     | `TEUBBY_LONG_TRACK_WARN` | `600s` |
-    | `TEUBBY_MAX_QUEUE` | `30` |
+    | `TEUBBY_MAX_QUEUE` | `500` |
     | `TEUBBY_PLAYS_RETENTION` | `2160h` |
 
     *   `TEUBBY_ADMINS` est une liste séparée par des virgules d'éléments `sub:<valeur>` ou `email:<valeur>`.

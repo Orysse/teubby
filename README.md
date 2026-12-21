@@ -17,10 +17,25 @@ The **server** (Go, one binary, SQLite or PostgreSQL) is the only source of trut
 
 - **Rooms**: each room has its own kiosk player, queues, rotation, votes, pause and breaker, and its own members (`member` or `manager`). Global admins see and manage every room; people join a room through a room invite link (`/join-room#code=…`). See [Rooms](docs/protocol.md#rooms).
 - **Player**: `/player`, full screen in Chromium (kiosk) on a room's PC; one per room. It is the only sound output and plays through the official iframes (an `<audio>` element for Navidrome).
-- **Client**: `/`, on everyone's device. Room picker, queue, votes, what's playing, optional muted mirror.
+- **Client**: `/`, on everyone's device. Room picker, queue (drag and drop, move to top or bottom, shuffle, clear), votes, what's playing, optional muted mirror. In French or English: the browser's language picks, a footer button switches (`localStorage` `teubby.lang`); the strings are French in the code and `front/static/i18n_en.js` holds the English.
+- **Active playlist**: in a room, a person can make one of their folders their active playlist. When their turn comes with an empty queue, its next track plays, and it starts over after the last one; their queue always goes first. It keeps them in the rotation until they stop it, leave, or delete the folder.
 - Server and pages talk over WebSocket (`/ws/client`, `/ws/player`) and a few JSON endpoints (`/api/session`, `/api/prelogin`, `/api/rooms`, `/api/rooms/join`). The contract is in [docs/protocol.md](docs/protocol.md), the original design in [docs/designs/teubby.md](docs/designs/teubby.md) (it predates the front/back split).
 - `yt-dlp` is only used to search, to list YouTube playlists on import, and to read metadata when a track is added. If it breaks, adding stops but playback continues.
 - Navidrome (optional) is reached through its Subsonic API with a service account; the server proxies its audio (`/api/nd/stream/`, player only) and covers (`/api/nd/cover/`).
+
+## Local development
+
+`teubby-dev` runs the whole thing on your machine, with no OIDC provider, nginx or yt-dlp:
+
+```sh
+go run -tags dev ./cmd/teubby-dev    # from the repository root, then open http://localhost:8090/auth/login
+```
+
+- **Logins**: the login page offers three fake users: Alice (global admin), Bob (manager of the default room) and Carol (member). Open a private window to be two of them at once. Alice has a 30-track folder, "Dev mix", to queue or use as an active playlist.
+- **Player**: by default an in-process fake player "plays" each track for `-track-time` (15 s). With `-player page` it prints a token for `/player/login` instead; real playback also needs `-ytdlp "$(command -v yt-dlp)"`, since the default resolver makes up tracks without touching the network.
+- **Playlist import**: without `-ytdlp`, any YouTube playlist link imports 25 made-up tracks; Deezer and Spotify links answer `source_disabled`. With `-ytdlp`, YouTube and Deezer links import for real; Spotify needs app credentials and stays off.
+- **Data**: a new SQLite database in a temporary directory, deleted on exit; `-db <file>` keeps one between runs. It reads no `TEUBBY_*` variable, so it never reaches a real database.
+- **Never in production**: every file has `//go:build dev`, so `go build ./...`, the Nix package and the images leave it out (`go list ./...` doesn't list it), and it refuses to listen on anything but loopback. `cmd/teubby`'s tests vet it with `-tags dev` so it keeps compiling.
 
 ## Images
 
@@ -185,7 +200,7 @@ The room PC stays on NixOS:
 | `TEUBBY_FAILURE_BREAKER` | `3` | consecutive failures before the room pauses |
 | `TEUBBY_PLAYER_RELOAD` | `4h` | player page reload interval |
 | `TEUBBY_LONG_TRACK_WARN` | `600s` | warning when a track is added |
-| `TEUBBY_MAX_QUEUE` | `30` | per person |
+| `TEUBBY_MAX_QUEUE` | `500` | per person |
 | `TEUBBY_MAX_FOLDERS` / `TEUBBY_MAX_FOLDER_ITEMS` | `20` / `200` | personal folders per person / saved tracks per folder |
 | `TEUBBY_PLAYS_RETENTION` | `2160h` | play history (90 days). Tracks themselves are never purged: folders keep referencing them |
 | `TEUBBY_NAVIDROME_URL` | empty | Navidrome base URL (e.g. `http://navidrome.music.svc:4533`) for the `nd` source. Unset: `nd` is disabled (`source_disabled`). The three Navidrome variables go together |

@@ -159,7 +159,7 @@ Then open `https://<host>/player/login` on the kiosk and paste the token.
 | `navidrome.url` / `user` | `""` | base URL and service account |
 | `navidrome.existingSecret` / `passwordKey` | `""` / `password` | Secret with the account password |
 | `navidrome.defaultGainDb` | `-6` | gain (-20 to 0) for songs without ReplayGain |
-| `tuning.*` | README defaults | `presenceGrace` 150s, `startTimeout` 45s, `stallTimeout` 30s, `failureBreaker` 3, `playerReload` 4h, `longTrackWarn` 600s, `maxQueue` 30, `maxFolders` 20, `maxFolderItems` 200, `playsRetention` 2160h |
+| `tuning.*` | README defaults | `presenceGrace` 150s, `startTimeout` 45s, `stallTimeout` 30s, `failureBreaker` 3, `playerReload` 4h, `longTrackWarn` 600s, `maxQueue` 500, `maxFolders` 20, `maxFolderItems` 200, `playsRetention` 2160h |
 | `extraEnv` | `[]` | extra env entries for the back (`TEUBBY_ADMINS`, ...) |
 | `policy` | local accounts, invites, rooms `ui` | rendered as JSON to the policy ConfigMap (`TEUBBY_CONFIG_FILE`); see `values.yaml` |
 | `back.image.repository` / `tag` | `ghcr.io/orysse/teubby-back` / appVersion | back image |

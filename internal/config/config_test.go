@@ -39,7 +39,7 @@ func TestDefaults(t *testing.T) {
 	if c.ListenAddr != "127.0.0.1:8080" || len(c.TrustedProxies) != 2 || c.PresenceGrace != 150*time.Second ||
 		c.NavidromeURL != "" || c.StartTimeout != 45*time.Second || c.StallTimeout != 30*time.Second ||
 		c.FailureBreaker != 3 || c.PlayerReload != 4*time.Hour || c.LongTrackWarn != 600*time.Second ||
-		c.MaxQueue != 30 || c.PlaysRetention != 2160*time.Hour {
+		c.MaxQueue != 500 || c.PlaysRetention != 2160*time.Hour {
 		t.Errorf("bad defaults: %+v", c)
 	}
 }

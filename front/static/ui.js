@@ -1,5 +1,7 @@
 // DOM helpers shared by the client and admin pages: text only, never innerHTML.
 // Expects #toasts and the #confirm dialog (#confirm-title, #confirm-text, #confirm-ok) in the page.
+import { _, lang } from './i18n.js';
+
 const $ = (id) => document.getElementById(id);
 
 export function h(tag, props = {}, ...kids) {
@@ -25,7 +27,8 @@ export function fill(container, nodes) {
   if (had && !container.contains(document.activeElement)) container.focus();
 }
 
-export const plural = (n, one, many) => `${n} ${n > 1 ? many : one}`;
+// one and many are French words, translated; 0 is singular in French, plural in English.
+export const plural = (n, one, many) => `${n} ${_((lang === 'en' ? n !== 1 : n > 1) ? many : one)}`;
 
 export function toast(message, level = 'info') {
   if (!message) return;
@@ -47,7 +50,24 @@ export function confirmDialog(title, text, ok) {
   });
 }
 
-export const FEATURE_DISABLED = 'Fonction désactivée sur cette instance.';
+export const FEATURE_DISABLED = _('Fonction désactivée sur cette instance.');
+
+// The server writes notices in French: translate them, keeping their dynamic part.
+export function noticeText(m) {
+  const text = String(m.message ?? '');
+  if (m.code === 'track_failed') { // "<title> : <reason>"
+    const i = text.lastIndexOf(' : ');
+    if (i < 0) return _(text);
+    const reason = text.slice(i + 3), code = /^lecture impossible \(code (.+)\), passé$/.exec(reason)?.[1];
+    return _('{title} : {reason}', { title: text.slice(0, i), reason: code ? _('lecture impossible (code {code}), passé', { code }) : _(reason) });
+  }
+  if (m.code === 'folder_queued') { // "<n> morceau(x) ajouté(s) à ta file[ (file pleine)]"
+    const r = /^(\d+) morceau\(x\) ajouté\(s\) à ta file( \(file pleine\))?$/.exec(text);
+    if (r) return _('{n} morceau(x) ajouté(s) à ta file', { n: r[1] }) + (r[2] ? _(' (file pleine)') : '');
+  }
+  return _(text);
+}
+export const toastNotice = (m) => toast(noticeText(m), m.level);
 
 // Server feature flags from the session. A missing key (older back end, null session) means "enabled", rooms_mode "ui".
 export const features = (session) => ({ local_accounts: true, account_invites: true, room_invites: true, rooms_mode: 'ui', spotify: true, navidrome: true, ...session?.features });
