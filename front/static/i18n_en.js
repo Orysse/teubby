@@ -287,6 +287,8 @@ export const EN = {
   'Ce lien est une playlist, pas un morceau.': 'This link is a playlist, not a track.',
   'Ajouter la vidéo': 'Add the video',
   'Importer comme dossier': 'Import as a folder',
+  'Importer l’album': 'Import album',
+  'Importer l’album {title} comme dossier': 'Import the album {title} as a folder',
   '{matched}/{total} trouvés': '{matched}/{total} found',
   'Import annulé : {found}.': 'Import cancelled: {found}.',
   'Import terminé, tronqué à {n} : {found}.': 'Import done, cut at {n}: {found}.',

@@ -106,7 +106,24 @@ func ParseKey(key string) (source, id string, err error) {
 // ValidNDID reports whether id is a well-formed Navidrome id.
 func ValidNDID(id string) bool { return ndID.MatchString(id) }
 
-// PlaylistRef is a validated playlist link: Source is "yt", "dz" or "sp".
+var ndLink = regexp.MustCompile(`^/(album|playlist)/([A-Za-z0-9_-]{1,64})(?:/show)?/?$`)
+
+// ParseNDLink reads a Navidrome web link to an album or a playlist
+// (<host>/app/#/album/<id>/show). Only the id is kept: it is looked up on the
+// configured Navidrome, never on the link's host. ID is "album:<id>" or "playlist:<id>".
+func ParseNDLink(raw string) (PlaylistRef, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return PlaylistRef{}, false
+	}
+	m := ndLink.FindStringSubmatch(u.Fragment)
+	if m == nil {
+		return PlaylistRef{}, false
+	}
+	return PlaylistRef{"nd", m[1] + ":" + m[2], u.Scheme + "://" + u.Host + "/app/#/" + m[1] + "/" + m[2] + "/show"}, true
+}
+
+// PlaylistRef is a validated playlist link: Source is "yt", "dz", "sp" or "nd".
 type PlaylistRef struct {
 	Source       string
 	ID           string

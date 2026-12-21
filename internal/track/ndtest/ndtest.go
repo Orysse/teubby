@@ -26,6 +26,10 @@ var Songs = map[string]map[string]any{
 	"html1":   {"id": "html1", "title": "Bad Cover", "artist": "Artist", "duration": 60, "coverArt": "mf-html1", "replayGain": map[string]any{"albumGain": -12}},
 }
 
+// Album is the only album: two songs, a cover.
+var Album = map[string]any{"id": "al1", "name": "First", "artist": "Artist", "coverArt": "al-al1", "songCount": 2, "duration": 240, "year": 2001,
+	"song": []any{Songs["song1"], Songs["nocover"]}}
+
 func reply(w http.ResponseWriter, body map[string]any) {
 	body["status"] = "ok"
 	json.NewEncoder(w).Encode(map[string]any{"subsonic-response": body})
@@ -53,12 +57,25 @@ func New(t *testing.T) *httptest.Server {
 			}
 			fail(w, 70)
 		case "/rest/search3":
-			if (q.Get("songCount") != "20" && q.Get("songCount") != "10") || q.Get("albumCount") != "0" || q.Get("artistCount") != "0" {
+			if (q.Get("songCount") != "20" && q.Get("songCount") != "10") || (q.Get("albumCount") != "0" && q.Get("albumCount") != "6") || q.Get("artistCount") != "0" {
 				fail(w, 10)
 				return
 			}
-			reply(w, map[string]any{"searchResult3": map[string]any{"song": []any{Songs["song1"], Songs["nocover"],
-				map[string]any{"id": "../evil", "title": "Bad id"}}}})
+			reply(w, map[string]any{"searchResult3": map[string]any{"album": []any{Album, map[string]any{"id": "../x", "name": "Bad", "songCount": 1}},
+				"song": []any{Songs["song1"], Songs["nocover"],
+					map[string]any{"id": "../evil", "title": "Bad id"}}}})
+		case "/rest/getAlbum":
+			if q.Get("id") != "al1" {
+				fail(w, 70)
+				return
+			}
+			reply(w, map[string]any{"album": Album})
+		case "/rest/getPlaylist":
+			if q.Get("id") != "pl1" {
+				fail(w, 70)
+				return
+			}
+			reply(w, map[string]any{"playlist": map[string]any{"id": "pl1", "name": "Mix", "entry": []any{Songs["nocover"]}}})
 		case "/rest/stream":
 			if _, ok := Songs[q.Get("id")]; !ok || q.Get("format") != "raw" {
 				fail(w, 70)

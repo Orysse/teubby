@@ -285,6 +285,8 @@ Reply to `search`, to the connection that sent it.
 ```
 `track` has the usual shape; `duration_s` is 0 when the search did not give it. At most 10 results for `yt` and `sc`, 20 for `nd`. Results are not checked yet (embeddable, live, preview): adding one runs the full checks, so it can still fail with the `queue.add` error codes. Pass `key` as `track` to `queue.add` or `folder.add`.
 
+With `source` `nd`, `albums` (omitted otherwise) lists up to 6 albums: `{"id","name","artist","song_count","duration_s","year","thumbnail_url","url"}`. Send `url` in a `playlist.import` to import the album as a folder.
+
 ### `notice`
 ```json
 {"v":1,"type":"notice","level":"warn","code":"queue_cleared","message":"ta file a été vidée"}
@@ -400,6 +402,7 @@ Accepted links (anything else is `invalid_url`):
 | Source | Forms |
 |---|---|
 | YouTube (`yt`) | `https://{www.,m.,music.}youtube.com/playlist?list=<id>` or `…/watch?v=…&list=<id>`, with `<id>` = `[A-Za-z0-9_-]{2,64}`. Mixes (`list=RD…`) are read from their seed video (the `v` parameter, or the id after `RD` when it is a video id) and capped at the first 50 tracks, without a truncation warning; a mix without a seed is refused. |
+| Navidrome (`nd`) | A Navidrome web link `http(s)://<any host>/app/#/album/<id>[/show]` or `…/#/playlist/<id>[/show]`, with `<id>` = `[A-Za-z0-9_-]{1,64}`. Only the id is used, read from the configured Navidrome (`getAlbum` / `getPlaylist`, playlists visible to its service account); entries are taken as they are, no matching. |
 | Deezer (`dz`) | `https://www.deezer.com/[xx/]playlist/<digits>`. No `link.deezer.com` short links. |
 | Spotify (`sp`) | `https://open.spotify.com/[intl-xx/]playlist/<22 base62 chars>`; the query string is ignored. Needs the server's Spotify app credentials, otherwise `source_disabled`. When the user connected their Spotify account, the playlist is read with **their** token, so their private and collaborative playlists work; otherwise the app token (client credentials) only reads public playlists. |
 

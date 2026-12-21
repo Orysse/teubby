@@ -78,9 +78,10 @@ func (h *Hub) search(ctx context.Context, c *conn, m *Search) {
 	}
 	h.exclusive(c, m.RequestID, h.searching, func() {
 		var ts []store.Track
+		var als []track.Album
 		var err error
 		if m.Source == "nd" {
-			ts, err = h.ND.Search(ctx, q)
+			ts, als, err = h.ND.Search(ctx, q)
 		} else {
 			ts, err = h.Resolver.Search(ctx, m.Source, q)
 		}
@@ -99,7 +100,16 @@ func (h *Hub) search(ctx context.Context, c *conn, m *Search) {
 			}
 			res = append(res, SearchResult{t.Key, trackView(t)})
 		}
-		c.enqueue(SearchResults{hdr("search_results"), m.RequestID, m.Source, res})
+		var albums []AlbumResult
+		for _, a := range als {
+			thumb := ""
+			if a.CoverID != "" { // the cover endpoint looks ids up here, album ids as well as song ids
+				h.recent.put("nd:"+a.ID, a.CoverID, now)
+				thumb = "/api/nd/cover/" + a.ID
+			}
+			albums = append(albums, AlbumResult{a.ID, a.Name, a.Artist, a.SongCount, a.DurationS, a.Year, thumb, a.URL})
+		}
+		c.enqueue(SearchResults{hdr("search_results"), m.RequestID, m.Source, res, albums})
 	})
 }
 

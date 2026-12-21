@@ -44,6 +44,8 @@ func (im *Importer) Fetch(ctx context.Context, ref PlaylistRef, limit int, spTok
 		p, err = im.DZ.Playlist(ctx, ref.ID, limit)
 	case ref.Source == "sp" && im.SP != nil:
 		p, err = im.SP.Playlist(ctx, ref.ID, limit, spToken)
+	case ref.Source == "nd" && im.ND != nil:
+		p, err = im.ND.Playlist(ctx, ref.ID, limit)
 	default:
 		return p, ErrSourceDisabled
 	}

@@ -26,8 +26,8 @@ func TestNavidrome(t *testing.T) {
 	if _, err := n.Song(ctx, "missing"); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("missing: %v", err)
 	}
-	res, err := n.Search(ctx, "song")
-	if err != nil || len(res) != 2 || res[0].Key != "nd:song1" || res[0].CoverID != "mf-song1" || res[1].Key != "nd:nocover" {
+	res, als, err := n.Search(ctx, "song")
+	if err != nil || len(res) != 2 || len(als) != 1 || als[0].ID != "al1" || als[0].CoverID != "al-al1" || als[0].URL != srv.URL+"/app/#/album/al1/show" || res[0].Key != "nd:song1" || res[0].CoverID != "mf-song1" || res[1].Key != "nd:nocover" {
 		t.Fatalf("%+v %v", res, err)
 	}
 	resp, err := n.Stream(ctx, "song1", "bytes=2-5")
@@ -47,6 +47,35 @@ func TestNavidrome(t *testing.T) {
 	}
 }
 
+func TestNavidromeAlbumImport(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://navidrome.abe.lc/app/#/album/al1/show": "album:al1",
+		"http://nd.local/app/#/playlist/pl1":            "playlist:pl1",
+		"https://x/app/#/album/../etc/show":             "",
+		"https://x/app/#/song/s1/show":                  "",
+		"javascript:alert(1)#/album/al1":                "",
+	} {
+		if r, ok := ParseNDLink(raw); (want == "" && ok) || (want != "" && (!ok || r.ID != want || r.Source != "nd")) {
+			t.Errorf("ParseNDLink(%q) = %+v, %v; want %q", raw, r, ok, want)
+		}
+	}
+	im := &Importer{ND: NewNavidrome(ndtest.New(t).URL, ndtest.User, ndtest.Password)}
+	ctx := context.Background()
+	p, err := im.Fetch(ctx, PlaylistRef{"nd", "album:al1", ""}, 200, nil)
+	if err != nil || p.Name != "Artist – First" || len(p.Entries) != 2 || p.Entries[0].Track == nil || p.Entries[0].Track.Key != "nd:song1" {
+		t.Fatalf("album: %+v %v", p, err)
+	}
+	if p, err := im.Fetch(ctx, PlaylistRef{"nd", "album:al1", ""}, 1, nil); err != nil || len(p.Entries) != 1 || !p.Truncated {
+		t.Fatalf("album limit: %+v %v", p, err)
+	}
+	if p, err := im.Fetch(ctx, PlaylistRef{"nd", "playlist:pl1", ""}, 200, nil); err != nil || p.Name != "Mix" || len(p.Entries) != 1 {
+		t.Fatalf("playlist: %+v %v", p, err)
+	}
+	if _, err := im.Fetch(ctx, PlaylistRef{"nd", "album:nope", ""}, 200, nil); !errors.Is(err, ErrPlaylistUnavailable) {
+		t.Fatalf("missing album: %v", err)
+	}
+}
+
 func TestNavidromeLimits(t *testing.T) {
 	redirect := httptest.NewServer(http.RedirectHandler("https://elsewhere.example/", http.StatusFound))
 	defer redirect.Close()
@@ -57,7 +86,7 @@ func TestNavidromeLimits(t *testing.T) {
 		w.Write(make([]byte, ndMaxJSON+10))
 	}))
 	defer huge.Close()
-	if _, err := NewNavidrome(huge.URL, "u", "p").Search(context.Background(), "x"); !errors.Is(err, ErrResolverBroken) {
+	if _, _, err := NewNavidrome(huge.URL, "u", "p").Search(context.Background(), "x"); !errors.Is(err, ErrResolverBroken) {
 		t.Fatalf("huge: %v", err)
 	}
 }
@@ -92,7 +121,7 @@ func TestNavidromeGain(t *testing.T) {
 			t.Errorf("%s: %+v %v", id, tr.GainDB, err)
 		}
 	}
-	if res, err := n.Search(ctx, "song"); err != nil || *res[0].GainDB != -3.5 || *res[1].GainDB != -3 {
+	if res, _, err := n.Search(ctx, "song"); err != nil || *res[0].GainDB != -3.5 || *res[1].GainDB != -3 {
 		t.Errorf("search: %v", err)
 	}
 }

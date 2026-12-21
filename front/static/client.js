@@ -237,6 +237,7 @@ function onResults(m) {
   if (!t || t.req !== m.request_id) return;
   clearTimeout(t.timer); t.req = null;
   t.results = (Array.isArray(m.results) ? m.results : []).filter((r) => r && typeof r.key === 'string' && r.track);
+  t.albums = (Array.isArray(m.albums) ? m.albums : []).filter((a) => a && typeof a.id === 'string' && typeof a.url === 'string');
   renderSearch();
 }
 function searchFailed(src, code, text) {
@@ -300,6 +301,23 @@ function resultRow(r) {
   return row;
 }
 
+// A Navidrome album: imported as a new folder, like a playlist.
+function albumRow(a) {
+  const meta = [a.artist, a.year || null, plural(a.song_count, 'morceau', 'morceaux')].filter(Boolean).join(' · ');
+  return h('li', {},
+    thumbOf({ thumbnail_url: a.thumbnail_url, source: 'nd' }),
+    h('div', { class: 'queue__text' },
+      h('p', { class: 'queue__title' }, a.name),
+      h('p', { class: 'queue__by' }, h('span', { class: 'tag', text: _('Album') }), meta)),
+    h('span', { class: 'queue__dur', text: a.duration_s > 0 ? fmt(a.duration_s) : '' }),
+    h('div', { class: 'queue__acts' },
+      h('button', {
+        type: 'button', class: 'btn btn--small btn--ghost', 'data-focus': 'album-' + a.id,
+        'aria-label': _('Importer l’album {title} comme dossier', { title: a.name }), text: _('Importer l’album'),
+        onclick: () => { if (imp || jobs.size) toast(IMPORT_ERRORS.busy, 'warn'); else startImport(a.url, 'album'); },
+      })));
+}
+
 function renderSearch() {
   const a = search.active, t = search.tabs[a], label = SOURCES[a];
   for (const b of tabEls) {
@@ -319,7 +337,7 @@ function renderSearch() {
   else if (t.results) text = t.results.length ? _('{count} sur {source} pour « {q} »', { count: plural(t.results.length, 'résultat', 'résultats'), source: label, q: search.q }) : _('Aucun résultat sur {source} pour « {q} ».', { source: label, q: search.q });
   else text = search.q ? _('Valide pour chercher « {q} » sur {source}.', { q: search.q, source: label }) : _('Tape un titre ou un artiste puis valide avec Entrée. Colle un lien pour l’ajouter directement.');
   if (st.textContent !== text) st.textContent = text;
-  fill($('results'), (t.results || []).map(resultRow));
+  fill($('results'), [...(t.albums || []).map(albumRow), ...(t.results || []).map(resultRow)]);
 }
 
 // --- actions ---
@@ -855,6 +873,7 @@ let imp = null;               // {id, from, url, timer}: playlist.import sent, n
 // A playlist link, not a single track: {kind: 'playlist' | 'both' (video + playlist), url: what to import}.
 function playlistOf(raw) {
   let u; try { u = new URL(raw); } catch { return null; }
+  if (/^\/(album|playlist)\/[\w-]+(\/show)?\/?$/.test(u.hash.slice(1))) return { kind: 'playlist', url: raw }; // a Navidrome link
   const host = u.hostname.replace(/^(www|m|music|open)\./, '');
   if (host === 'youtube.com' || host === 'youtu.be') {
     const list = u.searchParams.get('list');
@@ -872,7 +891,7 @@ const importField = (from) => $(from === 'add' ? 'add-q' : 'import-url');
 function startImport(url, from) {
   const id = rid();
   if (!send({ type: 'playlist.import', request_id: id, url })) return;
-  if (from !== 'spotify') importField(from).value = '';
+  if (from === 'add' || from === 'folders') importField(from).value = '';
   imp = { id, from, url, timer: setTimeout(() => { if (imp?.id === id) importFailed(_('Pas de réponse du serveur. Vérifie tes dossiers et réessaie.')); }, 30000) };
   syncAddBtn(); renderImportForm();
 }
@@ -885,6 +904,7 @@ function importFailed(text) {
   const { from, url } = imp;
   endImp();
   if (from === 'spotify') { sp.msg = text; renderSpotify(); return; }
+  if (from === 'album') { toast(text, 'error'); renderSearch(); return; }
   if (!importField(from).value) importField(from).value = url; // give the link back
   if (from === 'add') { showAddError(text); syncAddBtn(); } else showImportError(text);
 }

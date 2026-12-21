@@ -30,6 +30,9 @@ type importJob struct {
 func (h *Hub) importPlaylist(c *conn, m *PlaylistImport) {
 	sub := c.user.Sub
 	ref, err := track.ParsePlaylist(m.URL)
+	if r, ok := track.ParseNDLink(m.URL); err != nil && ok {
+		ref, err = r, nil
+	}
 	if err == nil && h.Import == nil {
 		err = track.ErrSourceDisabled
 	}

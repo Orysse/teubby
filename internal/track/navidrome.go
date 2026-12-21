@@ -1,6 +1,7 @@
 package track
 
 import (
+	"cmp"
 	"context"
 	"crypto/md5"
 	"crypto/rand"
@@ -117,6 +118,25 @@ func (s ndSong) gainDB(def float64) *float64 {
 	return &g
 }
 
+// ndList is an album (songs in song) or a playlist (songs in entry).
+type ndList struct {
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Artist    string   `json:"artist"`
+	CoverArt  string   `json:"coverArt"`
+	SongCount int      `json:"songCount"`
+	Duration  int      `json:"duration"`
+	Year      int      `json:"year"`
+	Song      []ndSong `json:"song"`
+	Entry     []ndSong `json:"entry"`
+}
+
+// Album is an album search result. CoverID is for the cover endpoint, keyed by the album id.
+type Album struct {
+	ID, Name, Artist, CoverID, URL string
+	SongCount, DurationS, Year     int
+}
+
 type ndResponse struct {
 	R struct {
 		Status string `json:"status"`
@@ -124,8 +144,11 @@ type ndResponse struct {
 			Code int `json:"code"`
 		} `json:"error"`
 		Song          *ndSong `json:"song"`
+		Album         *ndList `json:"album"`
+		Playlist      *ndList `json:"playlist"`
 		SearchResult3 struct {
-			Song []ndSong `json:"song"`
+			Song  []ndSong `json:"song"`
+			Album []ndList `json:"album"`
 		} `json:"searchResult3"`
 	} `json:"subsonic-response"`
 }
@@ -190,15 +213,20 @@ func (n *Navidrome) Song(ctx context.Context, id string) (store.Track, error) {
 	return t, nil
 }
 
-// Search returns up to 20 songs; CoverID is set for the cover endpoint.
-func (n *Navidrome) Search(ctx context.Context, query string) ([]store.Track, error) {
-	return n.search(ctx, query, "20")
+// Search returns up to 20 songs and 6 albums; CoverID is set for the cover endpoint.
+func (n *Navidrome) Search(ctx context.Context, query string) ([]store.Track, []Album, error) {
+	return n.searchN(ctx, query, "20", "6")
 }
 
 func (n *Navidrome) search(ctx context.Context, query, count string) ([]store.Track, error) {
-	out, err := n.getJSON(ctx, "search3", url.Values{"query": {query}, "songCount": {count}, "albumCount": {"0"}, "artistCount": {"0"}})
+	ts, _, err := n.searchN(ctx, query, count, "0")
+	return ts, err
+}
+
+func (n *Navidrome) searchN(ctx context.Context, query, songs, albums string) ([]store.Track, []Album, error) {
+	out, err := n.getJSON(ctx, "search3", url.Values{"query": {query}, "songCount": {songs}, "albumCount": {albums}, "artistCount": {"0"}})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	res := []store.Track{}
 	for _, s := range out.R.SearchResult3.Song {
@@ -206,7 +234,50 @@ func (n *Navidrome) search(ctx context.Context, query, count string) ([]store.Tr
 			res = append(res, t)
 		}
 	}
-	return res, nil
+	var als []Album
+	for _, a := range out.R.SearchResult3.Album {
+		if ValidNDID(a.ID) && a.SongCount > 0 {
+			als = append(als, Album{a.ID, cmp.Or(a.Name, a.ID), a.Artist, a.CoverArt, n.base + "/app/#/album/" + a.ID + "/show",
+				a.SongCount, max(a.Duration, 0), a.Year})
+		}
+	}
+	return res, als, nil
+}
+
+// Playlist reads an album or a playlist (id "album:<id>" or "playlist:<id>",
+// from ParseNDLink): up to limit+1 entries, each already a playable track.
+// Playlists are those the service account can see (its own and public ones).
+func (n *Navidrome) Playlist(ctx context.Context, id string, limit int) (Playlist, error) {
+	kind, id, _ := strings.Cut(id, ":")
+	endpoint := map[string]string{"album": "getAlbum", "playlist": "getPlaylist"}[kind]
+	if endpoint == "" || !ValidNDID(id) {
+		return Playlist{}, ErrInvalidPlaylistURL
+	}
+	out, err := n.getJSON(ctx, endpoint, url.Values{"id": {id}})
+	if errors.Is(err, ErrUnavailable) {
+		return Playlist{}, ErrPlaylistUnavailable
+	} else if err != nil {
+		return Playlist{}, err
+	}
+	l := cmp.Or(out.R.Album, out.R.Playlist)
+	if l == nil {
+		return Playlist{}, ErrPlaylistUnavailable
+	}
+	p := Playlist{Name: l.Name}
+	if kind == "album" && l.Artist != "" {
+		p.Name = l.Artist + " – " + l.Name
+	}
+	for i, s := range append(l.Song, l.Entry...) {
+		if i > limit {
+			break
+		}
+		en := Entry{Artist: s.Artist, Title: s.Title, DurationS: s.Duration}
+		if t, ok := n.toTrack(s); ok && t.DurationS > 0 {
+			en.Track = &t
+		}
+		p.Entries = append(p.Entries, en)
+	}
+	return p, nil
 }
 
 // Stream opens rest/stream for a song id, forwarding rangeHeader. The caller closes the body.

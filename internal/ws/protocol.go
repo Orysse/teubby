@@ -135,6 +135,18 @@ type SearchResults struct {
 	RequestID string         `json:"request_id"`
 	Source    string         `json:"source"`
 	Results   []SearchResult `json:"results"`
+	Albums    []AlbumResult  `json:"albums,omitempty"` // nd only; import one with playlist.import {url}
+}
+
+type AlbumResult struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Artist       string `json:"artist"`
+	SongCount    int    `json:"song_count"`
+	DurationS    int    `json:"duration_s"`
+	Year         int    `json:"year,omitempty"`
+	ThumbnailURL string `json:"thumbnail_url"`
+	URL          string `json:"url"`
 }
 
 type ImportProgress struct {
