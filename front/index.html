@@ -8,6 +8,7 @@
 <link rel="preload" href="/static/fonts/Raleway-VF.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/static/fonts/SpaceGrotesk-VF.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/static/teubby.css">
+<script src="/static/season.js"></script>
 <script type="module" src="/static/client.js"></script>
 </head>
 <body class="page-client">
@@ -71,6 +72,10 @@
         <header class="panel__head"><h2 id="h-board">Classement du mois</h2></header>
         <p class="hint" id="board-empty">Personne n’a encore joué de morceau ce mois-ci.</p>
         <ol class="rotation" id="board-list"></ol>
+        <div class="level" id="level">
+          <p class="level__head"><strong id="level-title"></strong><span class="panel__meta" id="level-xp"></span></p>
+          <progress class="level__bar" id="level-bar" aria-labelledby="level-title"></progress>
+        </div>
         <details class="achievements">
           <summary>Mes succès <span class="panel__meta" id="achievements-meta"></span></summary>
           <ul id="achievements"></ul>

@@ -20,13 +20,22 @@ type achievementView struct {
 
 type scoreView struct {
 	Name   string `json:"name"`
+	Level  int    `json:"level"`
 	Played int    `json:"played"`
 	Voted  int    `json:"voted"`
 	Me     bool   `json:"me"`
 }
 
-// listAchievements is GET /api/achievements?room=<slug> (RequireUser): my
-// achievements and this month's leaderboard of a room I may open.
+type levelView struct {
+	Level int    `json:"level"`
+	Title string `json:"title"`
+	XP    int64  `json:"xp"`
+	From  int64  `json:"from"` // XP where this level starts
+	Next  int64  `json:"next"` // XP where the next one starts
+}
+
+// listAchievements is GET /api/achievements?room=<slug> (RequireUser): my level,
+// my achievements and this month's leaderboard of a room I may open.
 func listAchievements(w http.ResponseWriter, r *http.Request, d Deps) {
 	ctx, sub, slug := r.Context(), auth.SessionFrom(r.Context()).UserSub, r.URL.Query().Get("room")
 	unavailable := func(err error) {
@@ -47,6 +56,11 @@ func listAchievements(w http.ResponseWriter, r *http.Request, d Deps) {
 		unavailable(err)
 		return
 	}
+	xp, err := d.Store.XP(ctx, sub)
+	if err != nil {
+		unavailable(err)
+		return
+	}
 	now := d.Sessions.Now()
 	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
 	scores, err := d.Store.Leaderboard(ctx, slug, month.Unix(), 10)
@@ -59,7 +73,9 @@ func listAchievements(w http.ResponseWriter, r *http.Request, d Deps) {
 		mine = append(mine, achievementView{a.Code, a.Title, a.Description, unlocked[a.Code]})
 	}
 	for _, s := range scores {
-		board = append(board, scoreView{s.Name, s.Played, s.Voted, s.Sub == sub})
+		board = append(board, scoreView{s.Name, room.Level(s.XP), s.Played, s.Voted, s.Sub == sub})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"achievements": mine, "leaderboard": board})
+	l := room.Level(xp)
+	level := levelView{l, room.LevelTitle(l), xp, room.LevelFloor(l), room.LevelFloor(l + 1)}
+	writeJSON(w, http.StatusOK, map[string]any{"level": level, "achievements": mine, "leaderboard": board})
 }

@@ -3,6 +3,9 @@ import { h } from './ui.js';
 import { lang, locale } from './i18n.js';
 
 const ENTRIES = [
+  { version: '0.15.0', date: '2026-12-24',
+    fr: ['Des niveaux : 10 XP par morceau joué en entier, 50 par succès. Les morceaux déjà joués comptent.', '20 nouveaux succès, dont un à débloquer avant le 26 décembre.', 'Teubby se met aux couleurs de Noël tout le mois de décembre.'],
+    en: ['Levels: 10 XP per track played to the end, 50 per achievement. Tracks you already played count.', '20 new achievements, including one to unlock before 26 December.', 'Teubby dresses up for Christmas throughout December.'] },
   { version: '0.14.0', date: '2026-12-24',
     fr: ['Des succès à débloquer, annoncés à toute la salle.', 'Le classement du mois de chaque salle : morceaux joués en entier, moins ceux virés par le vote.', 'Cette page.'],
     en: ['Achievements to unlock, announced to the whole room.', 'A monthly leaderboard for each room: tracks played to the end, minus those voted out.', 'This page.'] },
