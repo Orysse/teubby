@@ -11,11 +11,14 @@ import (
 )
 
 func TestLocalAccountsOff(t *testing.T) {
-	h, sess := newHandlerCfg(t, config.Policy{LocalAccountsOff: true, AccountInvitesOff: true, RoomInvitesOff: true, Declarative: true})
+	h, sess := newHandlerCfg(t, config.Policy{LocalAccountsOff: true, AccountInvitesOff: true, RoomInvitesOff: true, AchievementsOff: true, Declarative: true})
 	for _, path := range []string{"/auth/local/login", "/auth/local/invite", "/auth/local/register", "/auth/local/password", "/api/rooms/join"} {
 		if w := do(h, "POST", path, ""); w.Code != http.StatusNotFound {
 			t.Errorf("POST %s: %d, want 404", path, w.Code)
 		}
+	}
+	if w := get(h, "/api/achievements?room=default"); w.Code != http.StatusNotFound {
+		t.Errorf("achievements: %d, want 404", w.Code)
 	}
 	if w := get(h, "/api/prelogin?for=local"); w.Code != http.StatusNotFound {
 		t.Errorf("prelogin local: %d", w.Code)
@@ -33,7 +36,7 @@ func TestLocalAccountsOff(t *testing.T) {
 		Features map[string]any
 	}
 	json.Unmarshal(w.Body.Bytes(), &body)
-	want := map[string]any{"local_accounts": false, "account_invites": false, "room_invites": false, "rooms_mode": "declarative", "spotify": false, "navidrome": false}
+	want := map[string]any{"local_accounts": false, "account_invites": false, "room_invites": false, "achievements": false, "rooms_mode": "declarative", "spotify": false, "navidrome": false}
 	if w.Code != http.StatusUnauthorized || body.Error != "unauthorized" || len(body.Features) != len(want) {
 		t.Fatalf("local session: %d %s", w.Code, w.Body)
 	}

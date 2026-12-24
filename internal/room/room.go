@@ -51,6 +51,7 @@ type Hub interface {
 	SendPlayer(PlayerOrder)
 	Notify(sub string, n Notice)
 	NotifyAdmins(n Notice)
+	NotifyRoom(n Notice)
 }
 
 type Item struct {

@@ -33,7 +33,7 @@ Both images share one public host; the gateway routes by path.
 
 All back responses carry `X-Content-Type-Options: nosniff`, `Referrer-Policy`, HSTS and a deny-all CSP. The JSON endpoints send `Cache-Control: no-store`.
 
-The policy file (`TEUBBY_CONFIG_FILE`, see the README) can turn routes off; they then answer 404 like unknown paths: `auth.local_accounts: false` removes every `/auth/local/*` route and `/api/prelogin?for=local`; `auth.account_invites: false` removes `/auth/local/invite` and `/auth/local/register` (login and password change stay); `rooms.room_invites: false` removes `POST /api/rooms/join`.
+The policy file (`TEUBBY_CONFIG_FILE`, see the README) can turn routes off; they then answer 404 like unknown paths: `auth.local_accounts: false` removes every `/auth/local/*` route and `/api/prelogin?for=local`; `auth.account_invites: false` removes `/auth/local/invite` and `/auth/local/register` (login and password change stay); `rooms.room_invites: false` removes `POST /api/rooms/join`; `rooms.achievements: false` removes `GET /api/achievements`.
 
 ### `GET /api/session`
 
@@ -51,10 +51,11 @@ The client page goes to `/auth/login` unless it gets `kind: "user"`. The player 
 `features` is what this server offers, so the pages hide what is off (the login page hides the local form when `local_accounts` is false). Only booleans and the rooms mode, never a secret:
 
 ```json
-{"local_accounts":true,"account_invites":true,"room_invites":true,"rooms_mode":"ui","spotify":false,"navidrome":true}
+{"local_accounts":true,"account_invites":true,"room_invites":true,"achievements":true,"rooms_mode":"ui","spotify":false,"navidrome":true}
 ```
 
 - `local_accounts`, `account_invites`, `room_invites`, `rooms_mode` (`ui` or `declarative`): the policy file. `account_invites` is never true without `local_accounts`. In `declarative` mode the declared rooms take no room invites whatever `room_invites` says.
+- `achievements`: false when the policy sets `rooms.achievements: false`.
 - `spotify`: Spotify playlist imports are configured; `navidrome`: the `nd` source is configured.
 
 The login page also reads `?error=access_denied` (set by the OIDC callback): the account is valid but not allowed on this server.
@@ -144,6 +145,17 @@ Several rooms ("salles") run side by side, each with its own kiosk player, queue
 ### `GET /api/rooms`
 
 User session (otherwise 401). Returns `[{"slug":"default","name":"Salle","role":"member"}]`: the rooms the user is a member of, in creation order, with their role; for a global admin, every room, with role `"admin"` where they are not a member. Same content as the [`rooms`](#rooms-1) message. The page uses it to route `/`.
+
+### `GET /api/achievements?room=<slug>`
+
+User session. 404 `room_not_found` unless the user may open that room.
+
+```json
+{"achievements":[{"code":"first","title":"Première galette","description":"Un morceau joué en entier.","unlocked_at":1798000000}],
+ "leaderboard":[{"name":"Alice","played":12,"voted":1,"me":true}]}
+```
+
+`achievements` is the whole catalogue (`internal/room/achievements.go`) with the caller's own unlock times (`0`: locked), earned in any room and never lost. `leaderboard` is the room's top 10 since the first of the month (server time zone), ordered by `played - voted`: tracks played to the end minus tracks voted out. Skips, failures and timeouts count for nothing.
 
 ### `POST /api/rooms/join`
 
@@ -291,7 +303,7 @@ With `source` `nd`, `albums` (omitted otherwise) lists up to 6 albums: `{"id","n
 ```json
 {"v":1,"type":"notice","level":"warn","code":"queue_cleared","message":"ta file a été vidée"}
 ```
-`level`: `info`, `warn` or `error`. Codes: `track_failed` (to the owner), `queue_cleared` (to the person; delivered at the next connection to that room if they were away), `player_stalled` and `breaker_tripped` (the room's managers and the global admins connected to that room), `long_track` (the sender, after adding a track over 10 min), `folder_queued` (level `info`, reply to `folder.to_queue` without `entry_id`: how many tracks were added), `spotify_disconnected` (level `warn`, to the user: Spotify refused the refresh token, the link was deleted; a `spotify` message follows), `playlist_empty` (level `warn`, to the owner: their active playlist was empty at their turn and stopped)
+`level`: `info`, `warn` or `error`. Codes: `track_failed` (to the owner), `queue_cleared` (to the person; delivered at the next connection to that room if they were away), `player_stalled` and `breaker_tripped` (the room's managers and the global admins connected to that room), `long_track` (the sender, after adding a track over 10 min), `folder_queued` (level `info`, reply to `folder.to_queue` without `entry_id`: how many tracks were added), `spotify_disconnected` (level `warn`, to the user: Spotify refused the refresh token, the link was deleted; a `spotify` message follows), `playlist_empty` (level `warn`, to the owner: their active playlist was empty at their turn and stopped), `achievement` (level `info`, to everyone connected to the room: `<name> débloque « <title> »`)
 
 ### `error`
 Reply to a command that failed. `request_id` echoes the command's `request_id` (empty if there was none).

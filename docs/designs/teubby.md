@@ -134,7 +134,7 @@ Pilote `modernc.org/sqlite` (nom de driver `"sqlite"`), en Go pur, sans cgo. Les
 | `queue_items` | Files personnelles. Supprimées quand la personne part. |
 | `rotation` | Membres de la rotation, dans l'ordre de passage (`position`). |
 | `room` | Une seule ligne : lecture en cours, pause, compteur d'échecs. |
-| `plays` | Historique minimal pour le diagnostic, conservé 90 jours. |
+| `plays` | Historique minimal, conservé 90 jours : diagnostic, succès et classement du mois (visible par la salle). |
 
 Le schéma complet est dans le plan d'implémentation (fichier n°6).
 
@@ -392,7 +392,7 @@ Une revue de sécurité est obligatoire avant le premier déploiement pour : `in
 | Fournisseur OIDC qui laisse choisir son e-mail | Se faire passer pour un admin | Admin par e-mail seulement si `email_verified` est vrai. Préférer `sub`. |
 | Vol du PC de la salle | Réutiliser la session lecteur | Elle ne permet que lire et rendre compte. Révocation par la CLI, appliquée en moins de 5 s. |
 
-Données personnelles stockées : `sub`, nom et e-mail OIDC, historique `plays` (90 jours). Le miroir passe par `youtube-nocookie.com`.
+Données personnelles stockées : `sub`, nom et e-mail OIDC, historique `plays` (90 jours), succès débloqués (`achievements`, supprimés avec le compte). Le miroir passe par `youtube-nocookie.com`.
 
 ### Performance
 

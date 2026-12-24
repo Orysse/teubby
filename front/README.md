@@ -13,6 +13,7 @@ Both images share one host. The Ingress or HTTPRoute sends `/ws/`, `/auth/`, `/a
 | `GET /r/<slug>/manage` | `manage.html` (pause, queues, room invitations, members; room managers and admins; regex `^/r/[^/]+/manage$`) |
 | `GET /join-room` | `join_room.html` (join a room from an invite link, `#code=…`) |
 | `GET /admin` | `admin.html` (rooms, invitations and local accounts; global admins only, on the lobby socket) |
+| `GET /changelog` | `changelog.html` (public; entries in `static/changelog.js`, one per release worth telling users about) |
 | `GET /login` | `login.html` (Pocket-ID button + local sign-in form) |
 | `GET /join` | `join.html` (account creation from an invite link, `?code=…`) |
 | `GET /player` | `player.html` |

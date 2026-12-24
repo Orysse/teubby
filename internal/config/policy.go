@@ -22,6 +22,7 @@ type Policy struct {
 	AdminGroups       []string // TEUBBY_ADMIN_GROUP is checked as well
 	Declarative       bool
 	RoomInvitesOff    bool
+	AchievementsOff   bool
 	Declared          []DeclaredRoom
 }
 
@@ -71,12 +72,13 @@ func ParsePolicy(b []byte) (Policy, error) {
 			} `json:"oidc"`
 		} `json:"auth"`
 		Rooms struct {
-			Mode        string         `json:"mode"`
-			RoomInvites bool           `json:"room_invites"`
-			Declared    []DeclaredRoom `json:"declared"`
+			Mode         string         `json:"mode"`
+			RoomInvites  bool           `json:"room_invites"`
+			Achievements bool           `json:"achievements"`
+			Declared     []DeclaredRoom `json:"declared"`
 		} `json:"rooms"`
 	}
-	f.Auth.LocalAccounts, f.Auth.AccountInvites, f.Rooms.RoomInvites = true, true, true
+	f.Auth.LocalAccounts, f.Auth.AccountInvites, f.Rooms.RoomInvites, f.Rooms.Achievements = true, true, true, true
 	f.Auth.OIDC.GroupsClaim, f.Rooms.Mode = "groups", "ui"
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
@@ -119,7 +121,7 @@ func ParsePolicy(b []byte) (Policy, error) {
 	return Policy{
 		LocalAccountsOff: !f.Auth.LocalAccounts, AccountInvitesOff: !f.Auth.AccountInvites,
 		GroupsClaim: f.Auth.OIDC.GroupsClaim, AccessGroups: f.Auth.OIDC.AccessGroups, AdminGroups: f.Auth.OIDC.AdminGroups,
-		Declarative: f.Rooms.Mode == "declarative", RoomInvitesOff: !f.Rooms.RoomInvites, Declared: f.Rooms.Declared,
+		Declarative: f.Rooms.Mode == "declarative", RoomInvitesOff: !f.Rooms.RoomInvites, AchievementsOff: !f.Rooms.Achievements, Declared: f.Rooms.Declared,
 	}, nil
 }
 

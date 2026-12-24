@@ -93,7 +93,7 @@ func TestAPISession(t *testing.T) {
 		}
 	}
 
-	feats := map[string]any{"local_accounts": true, "account_invites": true, "room_invites": true, "rooms_mode": "ui", "spotify": false, "navidrome": false}
+	feats := map[string]any{"local_accounts": true, "account_invites": true, "room_invites": true, "achievements": true, "rooms_mode": "ui", "spotify": false, "navidrome": false}
 	check("none", get(h, "/api/session"), http.StatusUnauthorized, map[string]any{"error": "unauthorized", "features": feats})
 	check("bogus cookie", get(h, "/api/session", &http.Cookie{Name: auth.UserCookie, Value: "x"}), http.StatusUnauthorized, nil)
 

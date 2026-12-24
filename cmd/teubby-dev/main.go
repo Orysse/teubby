@@ -226,6 +226,7 @@ func routes(front string, api http.Handler, sess *auth.Sessions) http.Handler {
 	mux.HandleFunc("GET /login", page("login.html"))
 	mux.HandleFunc("GET /join", page("join.html"))
 	mux.HandleFunc("GET /admin", page("admin.html"))
+	mux.HandleFunc("GET /changelog", page("changelog.html"))
 	static := http.StripPrefix("/static/", http.FileServer(http.Dir(filepath.Join(front, "static"))))
 	mux.Handle("GET /static/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-cache")

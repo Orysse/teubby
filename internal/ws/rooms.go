@@ -42,6 +42,11 @@ func (o roomOut) NotifyAdmins(n room.Notice) {
 	})
 }
 
+// NotifyRoom reaches everyone connected to the room.
+func (o roomOut) NotifyRoom(n room.Notice) {
+	o.h.notify(n, func(c *conn) bool { return c.roomID == o.id })
+}
+
 // StartRooms starts one goroutine per room of the database; ctx is also the
 // parent of the rooms created later.
 func (h *Hub) StartRooms(ctx context.Context) error {

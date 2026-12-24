@@ -67,6 +67,15 @@
         <p class="hint" id="rotation-hint" hidden></p>
         <ol class="rotation" id="rotation"></ol>
       </section>
+      <section class="panel" id="board" aria-labelledby="h-board" hidden>
+        <header class="panel__head"><h2 id="h-board">Classement du mois</h2></header>
+        <p class="hint" id="board-empty">Personne n’a encore joué de morceau ce mois-ci.</p>
+        <ol class="rotation" id="board-list"></ol>
+        <details class="achievements">
+          <summary>Mes succès <span class="panel__meta" id="achievements-meta"></span></summary>
+          <ul id="achievements"></ul>
+        </details>
+      </section>
       <section class="panel panel--mirror" id="mirror" aria-labelledby="h-mirror" hidden>
         <header class="panel__head"><h2 id="h-mirror">Miroir muet</h2></header>
         <div class="mirror__frame" id="mirror-frame"></div>
@@ -161,6 +170,7 @@
     <button type="button" class="btn btn--ghost btn--danger" id="btn-leave" hidden>Je pars</button>
     <button type="button" class="btn btn--ghost btn--danger" id="btn-room-leave" hidden>Quitter cette salle</button>
     <button type="button" class="btn btn--ghost" id="btn-password" hidden>Changer le mot de passe</button>
+    <a class="btn btn--ghost" href="/changelog">Nouveautés</a>
     <button type="button" class="btn btn--ghost" data-lang-switch></button>
     <form method="post" action="/auth/logout" class="foot__logout">
       <input type="hidden" name="csrf" value="">
