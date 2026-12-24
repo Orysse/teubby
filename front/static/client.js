@@ -3,6 +3,7 @@ import { srcTag } from './src.js';
 import { initAccount } from './account.js';
 import { h, fill, plural, toast, toastNotice, confirmDialog, loadSession, features, nowGuard, FEATURE_DISABLED } from './ui.js';
 import { _ } from './i18n.js';
+import { initBoard } from './board.js';
 import { slugFromPath, roomUrl, rememberRoom, renderRoomSelect, initRoomSelect, roomGuard } from './rooms.js';
 
 // "/" has no room: it sends you to one (home.js). Everything below is the room page /r/<slug>.
@@ -87,6 +88,7 @@ if (session) document.querySelector('.foot__logout input[name="csrf"]').value = 
 // --- websocket ---
 const guard = roomGuard(slug, () => ws.stop());
 initRoomSelect(slug);
+const refreshBoard = initBoard(slug, feat.achievements);
 const ws = connect({
   path: `/ws/client?room=${encodeURIComponent(slug)}`,
   fatal: FATAL,
@@ -162,6 +164,7 @@ function onState(s) {
   if (pending && (s.my_queue.length !== pending.before || (s.now?.play_id ?? '') !== pending.playId)) endPending(true);
   // Same heuristic for results added by key. shortcut: two adds in flight at once both end on the first state change.
   for (const [key, p] of [...adding]) if (s.my_queue.length !== p.before || (s.now?.play_id ?? '') !== p.playId) endAdd(key, true);
+  refreshBoard(s.now?.play_id ?? '');
   render();
 }
 let prevIds = new Set();

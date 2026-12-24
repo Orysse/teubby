@@ -28,7 +28,7 @@ func TestPolicyFile(t *testing.T) {
 	os.WriteFile(f, []byte(`{
 	  "auth": {"local_accounts": false, "account_invites": false,
 	    "oidc": {"groups_claim": "roles", "access_groups": ["lab"], "admin_groups": ["lab-admins"]}},
-	  "rooms": {"mode": "declarative", "room_invites": false,
+	  "rooms": {"mode": "declarative", "room_invites": false, "achievements": false,
 	    "declared": [{"slug": "kb01", "name": "  Lab KB01 ", "member_groups": ["lab-kb01"], "manager_groups": ["lab-kb01-leads"]}]}
 	}`), 0o600)
 	t.Setenv("TEUBBY_CONFIG_FILE", f)
@@ -37,7 +37,7 @@ func TestPolicyFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := c.Policy
-	if !p.LocalAccountsOff || p.AccountInvites() || p.GroupsClaim != "roles" || !p.Declarative || !p.RoomInvitesOff ||
+	if !p.LocalAccountsOff || p.AccountInvites() || p.GroupsClaim != "roles" || !p.Declarative || !p.RoomInvitesOff || !p.AchievementsOff ||
 		p.AccessGroups[0] != "lab" || p.AdminGroups[0] != "lab-admins" || len(p.Declared) != 1 || p.Declared[0].Name != "Lab KB01" ||
 		!p.IsDeclared("kb01") || p.IsDeclared("default") {
 		t.Fatalf("%+v", p)

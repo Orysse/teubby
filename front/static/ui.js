@@ -81,12 +81,16 @@ export function noticeText(m) {
     const r = /^(\d+) morceau\(x\) ajouté\(s\) à ta file( \(file pleine\))?$/.exec(text);
     if (r) return _('{n} morceau(x) ajouté(s) à ta file', { n: r[1] }) + (r[2] ? _(' (file pleine)') : '');
   }
+  if (m.code === 'achievement') { // "<name> débloque « <title> »"
+    const r = /^(.*) débloque « (.+) »$/.exec(text);
+    if (r) return _('{name} débloque « {title} »', { name: r[1], title: _(r[2]) });
+  }
   return _(text);
 }
 export const toastNotice = (m) => toast(noticeText(m), m.level);
 
 // Server feature flags from the session. A missing key (older back end, null session) means "enabled", rooms_mode "ui".
-export const features = (session) => ({ local_accounts: true, account_invites: true, room_invites: true, rooms_mode: 'ui', spotify: true, navidrome: true, ...session?.features });
+export const features = (session) => ({ local_accounts: true, account_invites: true, room_invites: true, achievements: true, rooms_mode: 'ui', spotify: true, navidrome: true, ...session?.features });
 
 // GET /api/session. On 401 (or a player session) goes to /login and never resolves, so no WebSocket opens
 // while the browser navigates away. 503 or network error: resolves null, the WebSocket reports the problem.

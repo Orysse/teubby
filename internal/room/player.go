@@ -129,6 +129,9 @@ func (r *Room) endCurrent(reason string, stop bool) error {
 		slog.Warn("breaker tripped, room paused", "room", r.id, "failures", np.failures)
 		r.hub.NotifyAdmins(Notice{"error", "breaker_tripped", "trop d'échecs consécutifs, salle en pause"})
 	}
+	if reason == "eof" || reason == "voted" {
+		r.award(cur.Owner)
+	}
 	if !r.p.lastHello.IsZero() && now.Sub(r.p.lastHello) > r.cfg.PlayerReload {
 		// The player reloads, says hello{idle} and gets the next track then.
 		r.hub.SendPlayer(PlayerOrder{Type: "reload"})

@@ -63,6 +63,9 @@ func New(d Deps) http.Handler {
 		mux.HandleFunc("GET /auth/spotify/callback", d.Spotify.Callback)
 	}
 	mux.Handle("GET /api/rooms", d.Sessions.RequireUser(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { listRooms(w, r, d) })))
+	if !d.Cfg.Policy.AchievementsOff {
+		mux.Handle("GET /api/achievements", d.Sessions.RequireUser(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { listAchievements(w, r, d) })))
+	}
 	if !d.Cfg.Policy.RoomInvitesOff {
 		joinLim := auth.NewLimiterN(10, time.Minute)
 		mux.HandleFunc("POST /api/rooms/join", func(w http.ResponseWriter, r *http.Request) { joinRoom(w, r, d, joinLim) })
@@ -123,7 +126,7 @@ func features(cfg config.Config) map[string]any {
 	if p.Declarative {
 		mode = "declarative"
 	}
-	return map[string]any{"local_accounts": !p.LocalAccountsOff, "account_invites": p.AccountInvites(), "room_invites": !p.RoomInvitesOff,
+	return map[string]any{"local_accounts": !p.LocalAccountsOff, "account_invites": p.AccountInvites(), "room_invites": !p.RoomInvitesOff, "achievements": !p.AchievementsOff,
 		"rooms_mode": mode, "spotify": cfg.SpotifyClientID != "", "navidrome": cfg.NavidromeURL != ""}
 }
 

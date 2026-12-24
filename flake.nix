@@ -30,6 +30,7 @@
                 ./front/login.html
                 ./front/join.html
                 ./front/admin.html
+                ./front/changelog.html
                 ./front/manage.html
                 ./front/join_room.html
                 ./front/player.html

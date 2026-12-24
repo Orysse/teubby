@@ -56,6 +56,12 @@ func (h *fakeHub) NotifyAdmins(n Notice) {
 	h.mu.Unlock()
 }
 
+func (h *fakeHub) NotifyRoom(n Notice) {
+	h.mu.Lock()
+	h.notices = append(h.notices, sentNotice{"room", n})
+	h.mu.Unlock()
+}
+
 func (h *fakeHub) snap() Snapshot { h.mu.Lock(); defer h.mu.Unlock(); return h.last }
 func (h *fakeHub) lastOrder() PlayerOrder {
 	h.mu.Lock()
