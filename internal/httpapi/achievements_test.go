@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"teubby/internal/room"
 	"teubby/internal/store"
 )
 
@@ -43,19 +44,32 @@ func TestAchievements(t *testing.T) {
 		t.Fatalf("unlock for a deleted user: %v %v", isNew, err)
 	}
 
+	for _, want := range []int64{60, 120} {
+		if xp, err := st.AddXP(ctx, "u", 60); err != nil || xp != want {
+			t.Fatalf("AddXP: %d %v, want %d", xp, err, want)
+		}
+	}
+	if xp, err := st.AddXP(ctx, "gone", 60); err != nil || xp != 0 {
+		t.Fatalf("XP for a deleted user: %d %v", xp, err)
+	}
+
 	uc, _ := sess.NewUser(ctx, "u")
 	w := get(h, "/api/achievements?room=default", uc)
 	var body struct {
+		Level        levelView
 		Achievements []achievementView
 		Leaderboard  []scoreView
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &body); w.Code != 200 || err != nil {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
-	if a := body.Achievements; len(a) != 8 || a[0].Code != "first" || a[0].UnlockedAt != 42 || a[1].UnlockedAt != 0 {
+	if body.Level != (levelView{2, "Pousse-bouton", 120, 100, 300}) {
+		t.Errorf("level: %+v", body.Level)
+	}
+	if a := body.Achievements; len(a) != len(room.Achievements) || a[0].Code != "first" || a[0].UnlockedAt != 42 || a[1].UnlockedAt != 0 {
 		t.Errorf("achievements: %+v", a)
 	}
-	if b := body.Leaderboard; len(b) != 2 || b[0] != (scoreView{"Nv", 1, 0, false}) || b[1] != (scoreView{"Nu", 1, 1, true}) {
+	if b := body.Leaderboard; len(b) != 2 || b[0] != (scoreView{"Nv", 1, 1, 0, false}) || b[1] != (scoreView{"Nu", 2, 1, 1, true}) {
 		t.Errorf("leaderboard: %+v", b)
 	}
 

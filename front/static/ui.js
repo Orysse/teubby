@@ -85,6 +85,14 @@ export function noticeText(m) {
     const r = /^(.*) débloque « (.+) »$/.exec(text);
     if (r) return _('{name} débloque « {title} »', { name: r[1], title: _(r[2]) });
   }
+  if (m.code === 'achievements') { // "<name> débloque <n> succès d'un coup"
+    const r = /^(.*) débloque (\d+) succès d'un coup$/.exec(text);
+    if (r) return _("{name} débloque {n} succès d'un coup", { name: r[1], n: r[2] });
+  }
+  if (m.code === 'level_up') { // "<name> passe niveau <n> : <title>"
+    const r = /^(.*) passe niveau (\d+) : (.+)$/.exec(text);
+    if (r) return _('{name} passe niveau {n} : {title}', { name: r[1], n: r[2], title: _(r[3]) });
+  }
   return _(text);
 }
 export const toastNotice = (m) => toast(noticeText(m), m.level);

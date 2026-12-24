@@ -126,7 +126,7 @@ Optional JSON file (the Helm chart renders it from its values) that turns featur
 | `auth.oidc.admin_groups` | `[]` | members of any of these groups are global admins. `TEUBBY_ADMIN_GROUP`, if set, counts as one more; `TEUBBY_ADMINS` still works |
 | `rooms.mode` | `"ui"` | `ui`: admins create and manage rooms from the client page. `declarative`: rooms come from `declared` (below) |
 | `rooms.room_invites` | `true` | `false`: `room_invite.*` answer `feature_disabled` and `POST /api/rooms/join` answers 404 |
-| `rooms.achievements` | `true` | `false`: no achievements and no leaderboard. Nothing is unlocked and `GET /api/achievements` answers 404; achievements already unlocked stay in the database |
+| `rooms.achievements` | `true` | `false`: no levels, achievements or leaderboard. Nothing is earned and `GET /api/achievements` answers 404; XP and achievements already earned stay in the database |
 | `rooms.declared` | `[]` | declarative mode only: `{"slug", "name", "member_groups", "manager_groups"}` per room. Slugs follow the room rules (2 to 32 of `a-z`, `0-9`, `-`, unique), names 1 to 40 characters |
 
 The scope `groups` is requested whenever `access_groups`, `admin_groups`, `TEUBBY_ADMIN_GROUP` or declarative mode is set. Groups are read at each login and never stored: only the outcome is (the admin flag and the room memberships).

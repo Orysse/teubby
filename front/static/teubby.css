@@ -474,6 +474,12 @@ select.input { padding-right: 8px; }
 }
 
 /* ---- Leaderboard and achievements ---- */
+.level { padding: 10px 16px; border-top: 1px solid var(--line); display: grid; gap: 6px; font-size: 14px; }
+.level__head { display: flex; justify-content: space-between; gap: 12px; }
+.level__bar { appearance: none; width: 100%; height: 6px; border: 0; background: var(--line); }
+.level__bar::-webkit-progress-bar { background: var(--line); }
+.level__bar::-webkit-progress-value { background: var(--blue); }
+.level__bar::-moz-progress-bar { background: var(--blue); }
 .achievements { border-top: 1px solid var(--line); }
 .achievements summary { padding: 10px 16px; font-weight: 700; font-size: 14px; cursor: pointer; }
 .achievements li { padding: 10px 16px; border-top: 1px solid var(--line); font-size: 14px; }
@@ -486,3 +492,27 @@ select.input { padding-right: 8px; }
 .changelog__entry h2 { font: 700 20px/1.2 var(--display); }
 .changelog__entry ul { list-style: disc; padding-left: 20px; display: grid; gap: 4px; }
 .changelog__meta { font-size: 14px; color: var(--ink-muted); }
+
+/* ---- Christmas skin (season.js): fir green and gold, snow on the banner and the idle kiosk, fairy lights under the header ---- */
+.is-xmas { --blue: #1B5E3B; --blue-dark: #134529; --citron: #FFD75E; --on-blue-muted: #DCEFE3; }
+.is-xmas .onair { position: relative; }
+.is-xmas .onair__inner { position: relative; }
+.is-xmas .onair::before, .is-xmas .kiosk__idle::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none; opacity: .55;
+  background-image:
+    radial-gradient(circle at 20px 30px, #fff 2px, transparent 3px),
+    radial-gradient(circle at 90px 110px, #fff 1.5px, transparent 2.5px),
+    radial-gradient(circle at 50px 80px, #fff 1px, transparent 2px);
+  background-size: 160px 160px, 120px 120px, 90px 90px;
+  animation: snow 14s linear infinite;
+}
+@keyframes snow { to { background-position: 40px 320px, -30px 240px, 20px 180px; } }
+.is-xmas .topbar::after {
+  content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 10px; pointer-events: none;
+  background-image:
+    radial-gradient(circle at 12px 5px, #FF6B5E 4px, transparent 5px),
+    radial-gradient(circle at 36px 5px, #FFD75E 4px, transparent 5px),
+    radial-gradient(circle at 60px 5px, #7FD8FF 4px, transparent 5px);
+  background-size: 72px 10px;
+}
+@media (prefers-reduced-motion: reduce) { .is-xmas .onair::before, .is-xmas .kiosk__idle::before { animation: none; } }

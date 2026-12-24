@@ -151,11 +151,12 @@ User session (otherwise 401). Returns `[{"slug":"default","name":"Salle","role":
 User session. 404 `room_not_found` unless the user may open that room.
 
 ```json
-{"achievements":[{"code":"first","title":"Première galette","description":"Un morceau joué en entier.","unlocked_at":1798000000}],
- "leaderboard":[{"name":"Alice","played":12,"voted":1,"me":true}]}
+{"level":{"level":2,"title":"Pousse-bouton","xp":120,"from":100,"next":300},
+ "achievements":[{"code":"first","title":"Première galette","description":"Un morceau joué en entier.","unlocked_at":1798000000}],
+ "leaderboard":[{"name":"Alice","level":2,"played":12,"voted":1,"me":true}]}
 ```
 
-`achievements` is the whole catalogue (`internal/room/achievements.go`) with the caller's own unlock times (`0`: locked), earned in any room and never lost. `leaderboard` is the room's top 10 since the first of the month (server time zone), ordered by `played - voted`: tracks played to the end minus tracks voted out. Skips, failures and timeouts count for nothing.
+`level` is the caller's level from their lifetime XP in every room (`internal/room/levels.go`: 10 per track played to the end, 50 per achievement); `from` and `next` are the XP where this level and the next start. `achievements` is the whole catalogue (`internal/room/achievements.go`) with the caller's own unlock times (`0`: locked), earned in any room and never lost. `leaderboard` is the room's top 10 since the first of the month (server time zone), ordered by `played - voted`: tracks played to the end minus tracks voted out. Skips, failures and timeouts count for nothing.
 
 ### `POST /api/rooms/join`
 
@@ -303,7 +304,7 @@ With `source` `nd`, `albums` (omitted otherwise) lists up to 6 albums: `{"id","n
 ```json
 {"v":1,"type":"notice","level":"warn","code":"queue_cleared","message":"ta file a été vidée"}
 ```
-`level`: `info`, `warn` or `error`. Codes: `track_failed` (to the owner), `queue_cleared` (to the person; delivered at the next connection to that room if they were away), `player_stalled` and `breaker_tripped` (the room's managers and the global admins connected to that room), `long_track` (the sender, after adding a track over 10 min), `folder_queued` (level `info`, reply to `folder.to_queue` without `entry_id`: how many tracks were added), `spotify_disconnected` (level `warn`, to the user: Spotify refused the refresh token, the link was deleted; a `spotify` message follows), `playlist_empty` (level `warn`, to the owner: their active playlist was empty at their turn and stopped), `achievement` (level `info`, to everyone connected to the room: `<name> débloque « <title> »`)
+`level`: `info`, `warn` or `error`. Codes: `track_failed` (to the owner), `queue_cleared` (to the person; delivered at the next connection to that room if they were away), `player_stalled` and `breaker_tripped` (the room's managers and the global admins connected to that room), `long_track` (the sender, after adding a track over 10 min), `folder_queued` (level `info`, reply to `folder.to_queue` without `entry_id`: how many tracks were added), `spotify_disconnected` (level `warn`, to the user: Spotify refused the refresh token, the link was deleted; a `spotify` message follows), `playlist_empty` (level `warn`, to the owner: their active playlist was empty at their turn and stopped), `achievement` (level `info`, to everyone connected to the room: `<name> débloque « <title> »`), `achievements` (same, instead of `achievement` when one track unlocks more than two: `<name> débloque <n> succès d'un coup`), `level_up` (same recipients: `<name> passe niveau <n> : <title>`)
 
 ### `error`
 Reply to a command that failed. `request_id` echoes the command's `request_id` (empty if there was none).

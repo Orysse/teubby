@@ -110,7 +110,7 @@ policy:
   rooms:
     mode: ui                # ui: rooms are managed from the web UI; declarative: from `declared` below
     room_invites: true      # managers may create room invite links
-    achievements: true      # achievements and the monthly leaderboard, visible to the room
+    achievements: true      # levels, achievements and the monthly leaderboard, visible to the room
     declared: []            # [{slug, name, member_groups: [..], manager_groups: [..]}]
 #    - slug: kb01
 #      name: Lab KB01

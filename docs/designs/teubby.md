@@ -392,7 +392,7 @@ Une revue de sécurité est obligatoire avant le premier déploiement pour : `in
 | Fournisseur OIDC qui laisse choisir son e-mail | Se faire passer pour un admin | Admin par e-mail seulement si `email_verified` est vrai. Préférer `sub`. |
 | Vol du PC de la salle | Réutiliser la session lecteur | Elle ne permet que lire et rendre compte. Révocation par la CLI, appliquée en moins de 5 s. |
 
-Données personnelles stockées : `sub`, nom et e-mail OIDC, historique `plays` (90 jours), succès débloqués (`achievements`, supprimés avec le compte). Le miroir passe par `youtube-nocookie.com`.
+Données personnelles stockées : `sub`, nom et e-mail OIDC, historique `plays` (90 jours), succès débloqués et XP (`achievements`, `user_xp`, supprimés avec le compte). Le miroir passe par `youtube-nocookie.com`.
 
 ### Performance
 
