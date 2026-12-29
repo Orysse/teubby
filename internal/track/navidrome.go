@@ -146,6 +146,16 @@ type ndResponse struct {
 		Song          *ndSong `json:"song"`
 		Album         *ndList `json:"album"`
 		Playlist      *ndList `json:"playlist"`
+		LyricsList    *struct {
+			StructuredLyrics []struct {
+				Synced bool    `json:"synced"`
+				Offset float64 `json:"offset"` // ms
+				Line   []struct {
+					Start float64 `json:"start"` // ms
+					Value string  `json:"value"`
+				} `json:"line"`
+			} `json:"structuredLyrics"`
+		} `json:"lyricsList"`
 		SearchResult3 struct {
 			Song  []ndSong `json:"song"`
 			Album []ndList `json:"album"`
@@ -292,4 +302,35 @@ func (n *Navidrome) Stream(ctx context.Context, id, rangeHeader string) (*http.R
 // Cover opens rest/getCoverArt at 300 px. The caller bounds ctx and closes the body.
 func (n *Navidrome) Cover(ctx context.Context, coverID string) (*http.Response, error) {
 	return n.get(ctx, "getCoverArt", url.Values{"id": {coverID}, "size": {"300"}}, nil)
+}
+
+// Lyrics reads the song's embedded or sidecar lyrics (OpenSubsonic
+// getLyricsBySongId), synced ones first. Unknown song or no lyrics: empty, nil.
+func (n *Navidrome) Lyrics(ctx context.Context, id string) (Lyrics, error) {
+	out, err := n.getJSON(ctx, "getLyricsBySongId", url.Values{"id": {id}})
+	if errors.Is(err, ErrUnavailable) {
+		return Lyrics{}, nil
+	}
+	if err != nil || out.R.LyricsList == nil {
+		return Lyrics{}, err
+	}
+	var plain []string
+	for _, s := range out.R.LyricsList.StructuredLyrics {
+		if s.Synced {
+			var l Lyrics
+			for _, ln := range s.Line[:min(len(s.Line), lyricsMaxLines)] {
+				l.Synced = append(l.Synced, Line{T: max(ln.Start+s.Offset, 0) / 1000, Text: ln.Value})
+			}
+			if len(l.Synced) > 0 {
+				return l, nil
+			}
+		}
+		for _, ln := range s.Line {
+			plain = append(plain, ln.Value)
+		}
+		if len(plain) > 0 {
+			break
+		}
+	}
+	return Lyrics{Plain: strings.Join(plain[:min(len(plain), lyricsMaxLines)], "\n")}, nil
 }

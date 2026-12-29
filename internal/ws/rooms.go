@@ -18,6 +18,7 @@ const roleAdmin = "admin"
 type roomRT struct {
 	id         int64
 	slug, name string
+	karaoke    bool // kiosk shows the lyrics; memory only, guarded by Hub.mu
 	room       *room.Room
 	cancel     context.CancelFunc
 	done       chan struct{}

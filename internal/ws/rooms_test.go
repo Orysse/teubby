@@ -478,3 +478,18 @@ func TestRoomsVisibilityAndSetRole(t *testing.T) {
 		t.Fatalf("%q %v", role, err)
 	}
 }
+
+func TestKaraokeToggle(t *testing.T) {
+	e, _ := roomsEnv(t)
+	c := e.mustDial(t, "/ws/client?room=default", e.member(t, "alice", 1))
+	if st := readType(t, c, "state"); st["room"].(map[string]any)["karaoke"] != false {
+		t.Fatalf("karaoke on at start: %v", st["room"])
+	}
+	for _, want := range []bool{true, false} {
+		cmd := map[bool]string{true: "karaoke.on", false: "karaoke.off"}[want]
+		paced(t, c, `{"v":1,"type":"`+cmd+`"}`)
+		if st := readType(t, c, "state"); st["room"].(map[string]any)["karaoke"] != want {
+			t.Fatalf("%s: %v", cmd, st["room"])
+		}
+	}
+}

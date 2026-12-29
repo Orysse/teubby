@@ -107,6 +107,9 @@ a.btn { text-decoration: none; }
 .progress__bar { height: 6px; background: rgba(255, 255, 255, .28); overflow: hidden; }
 .progress__fill { height: 100%; width: 0; background: var(--citron); }
 .progress__times { display: flex; justify-content: space-between; margin-top: 8px; font-size: 14px; color: var(--on-blue-muted); }
+.lyrics { grid-column: 1 / -1; max-height: 40vh; overflow-y: auto; padding: 8px 0; font: 500 18px/1.5 var(--display); color: #fff; white-space: pre-line; overscroll-behavior: contain; }
+.lyrics--synced .lyrics__line { color: var(--on-blue-muted); transition: color .2s; }
+.lyrics--synced .lyrics__line.is-current { color: var(--citron); font-weight: 700; }
 
 .vote { position: relative; display: grid; grid-template-columns: auto auto; align-items: center; gap: 4px 12px; }
 .vote__count { font-weight: 700; font-size: 14px; white-space: nowrap; }
@@ -352,6 +355,9 @@ a.btn { text-decoration: none; }
 .kiosk__next { font-size: 18px; font-weight: 500; white-space: nowrap; color: var(--on-blue-muted); }
 .kiosk__next strong { color: #fff; }
 /* Navidrome has no video: the cover is the visual, on the blue field. */
+.kiosk__karaoke { grid-area: 1 / 1; align-self: end; position: relative; z-index: 2; display: grid; gap: 8px; padding: 48px 6vw 24px; text-align: center; color: #fff; background: linear-gradient(transparent, rgba(0, 0, 0, .78) 35%); pointer-events: none; }
+.kiosk__karaoke p { font: 600 clamp(20px, 2.4vw, 36px)/1.25 var(--display); color: rgba(255, 255, 255, .6); overflow-wrap: anywhere; min-height: 1.25em; }
+.kiosk__karaoke .kiosk__karaoke-cur { font-size: clamp(32px, 4.4vw, 68px); font-weight: 700; color: var(--citron); text-shadow: 0 2px 12px rgba(0, 0, 0, .6); }
 .kiosk__stage > .kiosk__cover { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 32px; padding: 48px; background: var(--blue); color: #fff; text-align: center; }
 .kiosk__cover img { width: min(46vh, 40vw); height: min(46vh, 40vw); object-fit: cover; background: var(--blue-dark); border: 1px solid rgba(255, 255, 255, .45); }
 .kiosk__cover-title { max-width: 80%; font: 700 clamp(32px, 4.6vw, 72px)/1.1 var(--display); letter-spacing: -.02em; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }

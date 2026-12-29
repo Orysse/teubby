@@ -202,6 +202,7 @@ func serve(ctx context.Context) error {
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second, // no ReadTimeout: it would hit hijacked WebSockets
 		Handler: httpapi.New(httpapi.Deps{Cfg: cfg, Store: st, Sessions: sess, OIDC: oidc, Hub: hub, Spotify: hub.SPLink,
+			Lyrics:      track.NewLyricsFinder("https://lrclib.net", hub.ND),
 			PlayerLogin: &auth.PlayerLogin{Sessions: sess, Limiter: auth.NewLimiter(), Trusted: cfg.TrustedProxies},
 			Local:       auth.NewLocal(sess, cfg.TrustedProxies)}),
 	}

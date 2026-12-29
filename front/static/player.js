@@ -3,6 +3,7 @@
 import { connect } from './ws.js';
 import { srcTag } from './src.js';
 import { _ } from './i18n.js';
+import { lyricsFor, lineAt } from './lyrics.js';
 
 const $ = (id) => document.getElementById(id);
 const YT_ERRORS = [2, 5, 100, 101, 150, 153];
@@ -249,3 +250,25 @@ $('idle-start').addEventListener('click', () => {
   if (!cur || cur.status !== 'loading') return;
   try { if (cur.source === 'yt') yt?.playVideo(); else if (cur.source === 'nd') au?.play().catch(() => {}); else sc?.play(); } catch { /* player not ready: the next play autoplays now that the page has a gesture */ }
 });
+
+// --- karaoke: the room turned it on (state.room.karaoke) and the track has synced lyrics ---
+let kar = { play: null, lines: null, cur: -2 };
+function drawKaraoke() {
+  const c = cur, n = room?.now;
+  const on = !!room?.room?.karaoke && c?.status === 'playing' && n?.play_id === c.play_id;
+  if (on && kar.play !== c.play_id) {
+    const k = kar = { play: c.play_id, lines: null, cur: -2 };
+    lyricsFor(n.track).then((l) => { if (kar === k) k.lines = l?.synced || null; });
+  }
+  const lines = on ? kar.lines : null;
+  $('karaoke').hidden = !lines;
+  if (!lines) return;
+  const i = lineAt(lines, position(c) + 0.3);
+  if (i === kar.cur) return;
+  kar.cur = i;
+  const text = (j) => (j >= 0 && lines[j] ? lines[j].text || '♪' : '');
+  $('karaoke-prev').textContent = text(i - 1);
+  $('karaoke-cur').textContent = i < 0 ? '♪' : text(i);
+  $('karaoke-next').textContent = text(i + 1);
+}
+setInterval(drawKaraoke, 200);

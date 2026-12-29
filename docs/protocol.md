@@ -29,6 +29,7 @@ Both images share one public host; the gateway routes by path.
 | GET | `/ws/client[?room=<slug>]`, `/ws/player` | back | WebSockets, below |
 | GET | `/api/nd/stream/{id}` | back | Navidrome audio for the player, see below |
 | GET | `/api/nd/cover/{id}` | back | Navidrome cover, see below |
+| GET | `/api/lyrics/{key}` | back | Lyrics of a stored track, see below |
 | GET | `/healthz` | back | JSON health, 503 if the DB is down. Public, so it names no room: `paused`, `player_stalled` and `consecutive_failures` report the worst room, `player_online` is true only when every room's player is connected |
 
 All back responses carry `X-Content-Type-Options: nosniff`, `Referrer-Policy`, HSTS and a deny-all CSP. The JSON endpoints send `Cache-Control: no-store`.
@@ -67,6 +68,10 @@ Proxies Navidrome's `rest/stream?id=<id>&format=raw` for the player's `<audio>` 
 ### `GET /api/nd/cover/{id}`
 
 Proxies the 300 px cover of a Navidrome song (`rest/getCoverArt`). Requires a user or player session (otherwise 401). `{id}` must be a song stored by the server (in a queue, a folder, the history) or returned by a search in the last 10 minutes, otherwise 404 (also when Navidrome is not configured). The answer must be an image (not SVG), otherwise 502. `Cache-Control: private, max-age=86400`.
+
+### `GET /api/lyrics/{key}`
+
+Lyrics of a track stored by the server, `{key}` being `<source>:<source_id>` (`yt:…`, `sc:…`, `nd:…`). Requires a user or player session (otherwise 401); an unknown or malformed key is 404. Navidrome songs are looked up first in Navidrome (OpenSubsonic `getLyricsBySongId`), then everything goes to LRCLIB (`lrclib.net/api/search`, artist and title guessed from the title, a result must be within 8 s of the track duration). Answer: `{"synced":[{"t":12.5,"text":"…"}]}`, or `{"plain":"…"}`, or `{}` when nothing was found; 502 when LRCLIB fails. Results are cached in memory per key. The text comes from third parties: display it as text only.
 
 ### `GET /auth/spotify/login` and `GET /auth/spotify/callback`
 
@@ -222,7 +227,7 @@ Room sockets only (never on a lobby socket): sent on connection and after every 
              {"sub":"alice","name":"Alice","queue_len":0,"playlist":false,"next":null}],
  "my_queue":[{"item_id":12,"track":{"source":"yt","source_id":"…","title":"…","uploader":"…","duration_s":180,"thumbnail_url":"","url":"…"}}],
  "vote":{"count":1,"threshold":4,"voters":["Chloé"],"i_voted":false},
- "room":{"slug":"default","name":"Salle","paused":false,"player_online":true,"player_stalled":false}}
+ "room":{"slug":"default","name":"Salle","paused":false,"player_online":true,"player_stalled":false,"karaoke":false}}
 ```
 - `room` is the socket's room: its `slug`, `name` and state (pause, player, stall are per room).
 - `me.role` is `"member"`, `"manager"` or `"admin"` (a global admin, member or not; `me.is_admin` is true then). `me.can_manage` is true for managers and global admins: show the pause, resume, skip and clear buttons, the room invites and the member list. Both are empty or false in the player's `state`.
@@ -368,6 +373,7 @@ Reply to a command that failed. `request_id` echoes the command's `request_id` (
 | `admin.pause` | `{"v":1,"type":"admin.pause"}` | room | manager |
 | `admin.resume` | `{"v":1,"type":"admin.resume"}` | room | manager (also resets the failure breaker) |
 | `admin.clear_queue` | `{"v":1,"type":"admin.clear_queue","user_sub":"bob"}` | room | manager |
+| `karaoke.on` / `karaoke.off` | `{"v":1,"type":"karaoke.on"}` | room | any member: the kiosk shows the synced lyrics of the track playing over the video. Kept in memory, reset by a restart; reflected in `room.karaoke` |
 | `room_invite.create` | `{"v":1,"type":"room_invite.create","request_id":"i1","days":7,"max_uses":null,"note":"équipe"}` | room | manager. Same rules as `invite.create`; answered by `room_invite_created` |
 | `room_invite.list` | `{"v":1,"type":"room_invite.list","request_id":"i2"}` | room | manager; answered by `room_invites` |
 | `room_invite.revoke` | `{"v":1,"type":"room_invite.revoke","request_id":"i3","id":3}` | room | manager (`not_found` unless the id is an invite of this room); answered by `room_invites` |

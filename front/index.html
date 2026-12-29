@@ -43,6 +43,8 @@
       <div class="onair__actions" id="onair-actions" hidden>
         <button type="button" class="btn btn--on-blue" id="btn-skip" hidden>Passer</button>
         <button type="button" class="btn btn--on-blue-outline" id="btn-save-now" aria-haspopup="menu">Ranger</button>
+        <button type="button" class="btn btn--on-blue-outline" id="btn-lyrics" aria-pressed="false" aria-controls="lyrics" hidden>Paroles</button>
+        <button type="button" class="btn btn--on-blue-outline" id="btn-karaoke" aria-pressed="false" title="Afficher les paroles sur l'écran de la salle" hidden>Karaoké</button>
         <div class="vote" id="vote" hidden>
           <button type="button" class="btn btn--on-blue" id="btn-vote" aria-describedby="vote-voters vote-hint"></button>
           <span class="vote__count" id="vote-count"></span>
@@ -56,6 +58,7 @@
         </div>
         <div class="progress__times"><span id="t-elapsed">0:00</span><span id="t-total">0:00</span></div>
       </div>
+      <div class="lyrics" id="lyrics" hidden></div>
     </div>
   </section>
 

@@ -3,6 +3,9 @@ import { h } from './ui.js';
 import { lang, locale } from './i18n.js';
 
 const ENTRIES = [
+  { version: '0.16.0', date: '2026-12-29',
+    fr: ['Les paroles du morceau en cours, synchronisées quand c’est possible : bouton « Paroles ».', 'Mode karaoké : les paroles défilent en grand sur l’écran de la salle.'],
+    en: ['Lyrics of the current track, synced when available: the “Lyrics” button.', 'Karaoke mode: the lyrics scroll in large type on the room screen.'] },
   { version: '0.15.0', date: '2026-12-24',
     fr: ['Des niveaux : 10 XP par morceau joué en entier, 50 par succès. Les morceaux déjà joués comptent.', '20 nouveaux succès, dont un à débloquer avant le 26 décembre.', 'Teubby se met aux couleurs de Noël tout le mois de décembre.'],
     en: ['Levels: 10 XP per track played to the end, 50 per achievement. Tracks you already played count.', '20 new achievements, including one to unlock before 26 December.', 'Teubby dresses up for Christmas throughout December.'] },

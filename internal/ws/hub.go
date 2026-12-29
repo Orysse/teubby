@@ -436,6 +436,16 @@ func (h *Hub) handleClient(ctx context.Context, c *conn, msg any, reqID string) 
 		case "room.leave":
 			h.leaveRoom(ctx, c)
 			return
+		case "karaoke.on", "karaoke.off": // any member: it only changes what the kiosk shows
+			h.mu.Lock()
+			if rt := h.rooms[c.roomID]; rt != nil {
+				rt.karaoke = m.Type == "karaoke.on"
+				if s, ok := h.snaps[c.roomID]; ok {
+					h.fanOut(c.roomID, s)
+				}
+			}
+			h.mu.Unlock()
+			return
 		case "admin.pause":
 			cmd = room.AdminPause{CanManage: canManage}
 		default:
@@ -675,6 +685,7 @@ func (h *Hub) stateFor(u store.User, role string, rt *roomRT, s room.Snapshot) S
 	}
 	if rt != nil {
 		st.Room.Slug, st.Room.Name = rt.slug, rt.name
+		st.Room.Karaoke = rt.karaoke
 	}
 	if g, ok := s.GraceRemaining[u.Sub]; ok {
 		secs := int(g.Seconds())

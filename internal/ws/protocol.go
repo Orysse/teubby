@@ -89,6 +89,7 @@ type RoomView struct {
 	Paused        bool   `json:"paused"`
 	PlayerOnline  bool   `json:"player_online"`
 	PlayerStalled bool   `json:"player_stalled"`
+	Karaoke       bool   `json:"karaoke"`
 }
 
 type State struct {
@@ -263,7 +264,7 @@ type PlayCmd struct {
 }
 
 // BareCmd is leave, room.leave, admin.pause, admin.resume, queue.clear,
-// queue.shuffle and playlist.deactivate.
+// queue.shuffle and playlist.deactivate, karaoke.on and karaoke.off.
 type BareCmd struct {
 	Header
 	RequestID string `json:"request_id,omitempty"`
@@ -447,6 +448,8 @@ var clientTypes = map[string]func() any{
 	"leave":                  func() any { return &BareCmd{} },
 	"admin.pause":            func() any { return &BareCmd{} },
 	"admin.resume":           func() any { return &BareCmd{} },
+	"karaoke.on":             func() any { return &BareCmd{} },
+	"karaoke.off":            func() any { return &BareCmd{} },
 	"admin.clear_queue":      func() any { return &ClearQueue{} },
 	"folder.create":          func() any { return &FolderCmd{} },
 	"folder.rename":          func() any { return &FolderCmd{} },

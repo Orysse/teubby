@@ -12,6 +12,7 @@ import (
 	"teubby/internal/auth"
 	"teubby/internal/config"
 	"teubby/internal/store"
+	"teubby/internal/track"
 	"teubby/internal/ws"
 )
 
@@ -24,6 +25,7 @@ type Deps struct {
 	PlayerLogin http.Handler
 	Local       *auth.Local
 	Hub         *ws.Hub
+	Lyrics      *track.LyricsFinder
 }
 
 // New returns the full handler. Anything not listed is a 404 (ServeMux default).
@@ -74,6 +76,7 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("GET /ws/player", d.Hub.ServePlayer)
 	mux.Handle("GET /api/nd/stream/{id}", d.Sessions.RequirePlayer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { ndStream(w, r, d) })))
 	mux.HandleFunc("GET /api/nd/cover/{id}", func(w http.ResponseWriter, r *http.Request) { ndCover(w, r, d) })
+	mux.HandleFunc("GET /api/lyrics/{key}", func(w http.ResponseWriter, r *http.Request) { lyrics(w, r, d) })
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { healthz(w, r, d) })
 	return headers(mux)
 }

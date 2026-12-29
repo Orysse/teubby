@@ -4,6 +4,7 @@ import { initAccount } from './account.js';
 import { h, fill, plural, toast, toastNotice, confirmDialog, loadSession, features, nowGuard, FEATURE_DISABLED } from './ui.js';
 import { _ } from './i18n.js';
 import { initBoard } from './board.js';
+import { lyricsFor, lineAt } from './lyrics.js';
 import { slugFromPath, roomUrl, rememberRoom, renderRoomSelect, initRoomSelect, roomGuard } from './rooms.js';
 
 // "/" has no room: it sends you to one (home.js). Everything below is the room page /r/<slug>.
@@ -49,6 +50,8 @@ const FATAL = [4001, 4003, 4004];
 let state = null;          // last `state` of the current connection
 const onAir = nowGuard();  // skip and vote clicks just after the track changed are dropped
 let clockOffset = 0;       // server_time - Date.now(), measured when the state arrived
+let lyricsOpen = localStorage.getItem('teubby.lyrics') === '1';
+let lyr = { key: '', l: null, cur: -2 }; // lyrics of the track playing; cur: highlighted line
 let pending = null;        // {id, before, playId, timer} while a queue.add runs
 let reqSeq = 0;
 let conn = { state: 'connecting' };
@@ -373,6 +376,7 @@ function render() {
   $('me-admin').hidden = !s.me.is_admin;
   $('admin-link').hidden = !s.me.is_admin;
   renderOnAir();
+  renderLyrics();
   renderStrips();
   renderRotation();
   renderQueue();
@@ -1102,6 +1106,7 @@ function tick() {
   const n = state?.now;
   if (!n) return;
   const pos = expectedPos(), dur = n.track.duration_s || 1;
+  lyricsTick(pos);
   $('progress-fill').style.width = Math.min(100, (pos / dur) * 100).toFixed(2) + '%';
   $('t-elapsed').textContent = fmt(pos);
   const sec = Math.floor(pos);
@@ -1165,3 +1170,51 @@ function mirrorDrift(pos) {
 }
 
 mirrorUpdate();
+
+// --- lyrics: a panel under the progress bar, and the karaoke toggle for the room screen ---
+function renderLyrics() {
+  const n = state.now, key = n ? n.track.source + ':' + n.track.source_id : '';
+  if (key !== lyr.key) {
+    lyr = { key, l: null, cur: -2 };
+    $('lyrics').replaceChildren();
+    if (n) lyricsFor(n.track).then((l) => {
+      if (lyr.key !== key || !l) return;
+      lyr.l = l;
+      const lines = l.synced ? l.synced.map((x) => x.text || '♪') : l.plain.split('\n');
+      $('lyrics').replaceChildren(...lines.map((t) => h('p', { class: 'lyrics__line', text: t })));
+      $('lyrics').classList.toggle('lyrics--synced', !!l.synced);
+      showLyrics();
+      tick();
+    });
+  }
+  showLyrics();
+}
+function showLyrics() {
+  const karaoke = !!state?.room.karaoke;
+  $('btn-lyrics').hidden = !lyr.l;
+  $('btn-lyrics').setAttribute('aria-pressed', String(lyricsOpen));
+  $('lyrics').hidden = !(lyr.l && lyricsOpen);
+  $('btn-karaoke').hidden = !(lyr.l?.synced || karaoke); // the kiosk only shows synced lyrics; stay visible to switch it off
+  $('btn-karaoke').setAttribute('aria-pressed', String(karaoke));
+}
+function lyricsTick(pos) {
+  const s = lyr.l?.synced;
+  if (!s || !lyricsOpen) return;
+  const i = lineAt(s, pos + 0.3); // a little ahead: reading lags singing
+  if (i === lyr.cur) return;
+  const box = $('lyrics'), lines = box.children;
+  lines[lyr.cur]?.classList.remove('is-current');
+  lyr.cur = i;
+  const el = lines[i];
+  if (!el) return;
+  el.classList.add('is-current');
+  box.scrollTo({ top: el.offsetTop - box.clientHeight / 2 + el.clientHeight / 2, behavior: 'smooth' });
+}
+$('btn-lyrics').addEventListener('click', () => {
+  lyricsOpen = !lyricsOpen;
+  try { localStorage.setItem('teubby.lyrics', lyricsOpen ? '1' : '0'); } catch { /* private mode */ }
+  lyr.cur = -2;
+  showLyrics();
+  tick();
+});
+$('btn-karaoke').addEventListener('click', () => state && send({ type: state.room.karaoke ? 'karaoke.off' : 'karaoke.on' }));
